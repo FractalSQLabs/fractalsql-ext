@@ -250,6 +250,10 @@ the text-to-SQL stages (single table, no foreign keys, driving
 control) -- useful for seeing each stage on its own; the recommended
 starting point is `demo-text-to-sql.sql`.
 
+**Running generated SQL.** A kit that runs a generated statement asks for it in the call (`auto_execute` true).
+The setting `auto_execute` can refuse that request (`off`) or stop the statement from calling the model (`strict`); the
+default, `on`, runs it. See [Running generated SQL](../docs/text-to-sql-setup.md#running-generated-sql).
+
 ## Industry vertical demos
 
 Forty-two runnable walkthroughs -- twenty-seven **domain kits** and fifteen

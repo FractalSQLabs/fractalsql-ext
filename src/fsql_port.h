@@ -65,11 +65,11 @@ static inline int fsql_cv_wait_ms(fsql_cv_t *cv, fsql_mu_t *mu, unsigned ms) {
 #endif
 
 
-/* A joinable thread. fn returns void*; fsql_thread_detach_self() is called by the thread itself when
- * nobody will join it. */
+/* A thread nobody joins. fn returns void*. The thread reports that it is done through its own means (a flag under
+ * a mutex, say), so it needs no handle: a thread that is still running when the process exits cannot be joined at
+ * all, and a joinable thread that is never joined is reported as a leak by a sanitizer. */
 #ifdef _WIN32
 #  include <stdlib.h>
-typedef HANDLE fsql_thread_t;
 typedef struct { void *(*fn)(void *); void *arg; } fsql_thr_tramp;
 static inline DWORD WINAPI fsql_thr_main(LPVOID p) {
     fsql_thr_tramp t = *(fsql_thr_tramp *)p;
@@ -77,21 +77,25 @@ static inline DWORD WINAPI fsql_thr_main(LPVOID p) {
     t.fn(t.arg);
     return 0;
 }
-static inline int fsql_thread_start(fsql_thread_t *t, void *(*fn)(void *), void *arg) {
+static inline int fsql_thread_start_detached(void *(*fn)(void *), void *arg) {
     fsql_thr_tramp *tr = (fsql_thr_tramp *)malloc(sizeof *tr);
     if (!tr) return -1;
     tr->fn = fn; tr->arg = arg;
-    *t = CreateThread(NULL, 0, fsql_thr_main, tr, 0, NULL);
-    if (!*t) { free(tr); return -1; }
+    HANDLE h = CreateThread(NULL, 0, fsql_thr_main, tr, 0, NULL);
+    if (!h) { free(tr); return -1; }
+    CloseHandle(h);                                    /* nobody waits for it */
     return 0;
 }
-static inline void fsql_thread_join(fsql_thread_t t)        { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
-static inline void fsql_thread_detach_self(fsql_thread_t t) { CloseHandle(t); }
 #else
-typedef pthread_t fsql_thread_t;
-static inline int fsql_thread_start(fsql_thread_t *t, void *(*fn)(void *), void *arg) { return pthread_create(t, NULL, fn, arg) == 0 ? 0 : -1; }
-static inline void fsql_thread_join(fsql_thread_t t)        { pthread_join(t, NULL); }
-static inline void fsql_thread_detach_self(fsql_thread_t t) { (void)t; pthread_detach(pthread_self()); }
+static inline int fsql_thread_start_detached(void *(*fn)(void *), void *arg) {
+    pthread_attr_t attr;
+    pthread_t tid;
+    if (pthread_attr_init(&attr) != 0) return -1;
+    int rc = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (rc == 0) rc = pthread_create(&tid, &attr, fn, arg) == 0 ? 0 : -1;
+    pthread_attr_destroy(&attr);
+    return rc;
+}
 #endif
 
 /* Monotonic milliseconds, for elapsed-time reporting. */

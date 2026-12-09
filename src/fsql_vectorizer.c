@@ -801,16 +801,16 @@ static void status_fn(duckdb_function_info info, duckdb_data_chunk out) {
 
 #define V FSQL_T_VARCHAR
 static const fsql_scalar_def kVecDefs[] = {
-    { "fractal_embed", 1, { V }, FSQL_T_LIST_DOUBLE, embed_fn, NULL, 0 },
-    { "fractal_vectorizer_create", 3, { V, V, V },          FSQL_T_BIGINT, create_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_vectorizer_create", 4, { V, V, V, V },       FSQL_T_BIGINT, create_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_vectorizer_create", 5, { V, V, V, V, V },    FSQL_T_BIGINT, create_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_vectorizer_drop",   1, { FSQL_T_BIGINT }, FSQL_T_BOOLEAN, drop_fn,   NULL, FSQL_FN_VOLATILE },
-    { "fractal_vectorizer_pause",  1, { FSQL_T_BIGINT }, FSQL_T_BOOLEAN, pause_fn,  NULL, FSQL_FN_VOLATILE },
-    { "fractal_vectorizer_resume", 1, { FSQL_T_BIGINT }, FSQL_T_BOOLEAN, resume_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_vectorizer_process_queue", 0, { 0 },                              FSQL_T_BIGINT, process_queue_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_vectorizer_process_queue", 1, { FSQL_T_INTEGER },                 FSQL_T_BIGINT, process_queue_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_vectorizer_process_queue", 2, { FSQL_T_INTEGER, FSQL_T_INTEGER }, FSQL_T_BIGINT, process_queue_fn, NULL, FSQL_FN_VOLATILE },
+    { "fractal_embed", 1, { V }, FSQL_T_LIST_DOUBLE, embed_fn, NULL, FSQL_FN_MODEL },
+    { "fractal_vectorizer_create", 3, { V, V, V },          FSQL_T_BIGINT, create_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_vectorizer_create", 4, { V, V, V, V },       FSQL_T_BIGINT, create_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_vectorizer_create", 5, { V, V, V, V, V },    FSQL_T_BIGINT, create_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_vectorizer_drop",   1, { FSQL_T_BIGINT }, FSQL_T_BOOLEAN, drop_fn,   NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_vectorizer_pause",  1, { FSQL_T_BIGINT }, FSQL_T_BOOLEAN, pause_fn,  NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_vectorizer_resume", 1, { FSQL_T_BIGINT }, FSQL_T_BOOLEAN, resume_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_vectorizer_process_queue", 0, { 0 },                              FSQL_T_BIGINT, process_queue_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_vectorizer_process_queue", 1, { FSQL_T_INTEGER },                 FSQL_T_BIGINT, process_queue_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_vectorizer_process_queue", 2, { FSQL_T_INTEGER, FSQL_T_INTEGER }, FSQL_T_BIGINT, process_queue_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
 };
 static const fsql_table_def kVecTables[] = {
     { "fractal_vectorizer_status", 0, { 0 }, status_bind, status_init, status_fn },

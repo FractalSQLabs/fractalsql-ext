@@ -230,6 +230,7 @@ CREATE TABLE vqf_allocation_snapshots (id INTEGER PRIMARY KEY DEFAULT nextval('s
 -- demo/benchmark.sql's own comment on this same trap. A flat cross join
 -- has no nested subquery to hoist -- every (snapshot, asset) pair gets
 -- its own seeded draw, provably.
+DROP TABLE IF EXISTS vqf_snapshot_raw;
 CREATE TEMP TABLE vqf_snapshot_raw AS
 SELECT gs AS snapshot_id, a.asset_id,
        CASE WHEN vqf_rand(3000 + gs * 100 + a.asset_id * 2 + 1) < 0.35
@@ -237,6 +238,7 @@ SELECT gs AS snapshot_id, a.asset_id,
 FROM generate_series(1, 10) gs(gs)
 CROSS JOIN vqf_assets a;
 
+DROP TABLE IF EXISTS vqf_snapshot_sums;
 CREATE TEMP TABLE vqf_snapshot_sums AS
 SELECT snapshot_id, GREATEST(sum(raw_val), 1e-9) AS total
 FROM vqf_snapshot_raw

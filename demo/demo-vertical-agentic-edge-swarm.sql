@@ -243,6 +243,7 @@ SELECT gs AS cycle, ARRAY[
            CASE WHEN gs % 2 = 1 THEN 0.1 + (vae_rand(10012) - 0.5) * 0.02
                 ELSE -0.1 + (vae_rand(10002) - 0.5) * 0.02 END]::float8[] AS heading
 FROM generate_series(1, 20) gs(gs);
+DROP TABLE IF EXISTS vae_heading_fp;
 CREATE TEMP TABLE vae_heading_fp AS
 SELECT cycle, fractal_state_fingerprint(heading, 64, 42.0) AS fp
 FROM vae_heading_log ORDER BY cycle;

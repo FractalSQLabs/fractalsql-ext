@@ -374,6 +374,14 @@ int fsql_reasoning_generate(int tier, const char *query, size_t query_len,
         snprintf(err, err_cap, "fractalsql: unknown reasoning tier");
         return FSQL_REASONING_ERR;
     }
+    if (fsql_generated_flags() & FSQL_GEN_NO_MODEL) {
+        snprintf(err, err_cap, "fractalsql: the model is not available to generated SQL (auto_execute is 'strict')");
+        return FSQL_REASONING_ERR;
+    }
+    if (fsql_generated_flags() & FSQL_GEN_NO_PROVIDER) {
+        snprintf(err, err_cap, "fractalsql: the model is not called while generated SQL is being checked");
+        return FSQL_REASONING_ERR;
+    }
     fsql_mu_lock(&g_mu);
     fsql_ctx *ctx = NULL;
     int lrc = ensure_tier_ctx_locked(tier, &ctx, err, err_cap);

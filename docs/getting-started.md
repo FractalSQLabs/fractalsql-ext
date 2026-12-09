@@ -40,7 +40,7 @@ SELECT fractal_edition(), fractal_version();
 ```
   fractal_edition() | fractal_version()
 ------------------------+------------------------
-       Community        |         2.0.2
+       Community        |         2.0.3
 ```
 
 No `CREATE EXTENSION`, no server restart, no config file -- `LOAD` registers

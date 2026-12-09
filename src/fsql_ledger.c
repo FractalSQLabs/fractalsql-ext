@@ -380,11 +380,67 @@ static void entry_with_actor(fsql_sb *o, const char *pay, size_t n, const char *
     fsql_sb_printf(o, ",\"_actor\":%s}", actor_block);
 }
 
+/* The work limits in force, recorded in the chain: one entry per limit whose value in force differs from
+ * its default, naming the limit, the value, the default and the ceiling. The numbers are read from the
+ * engine, so a record states the bounds that actually applied.
+ *
+ * Written the first time this connection's chain is written to; the flag on the connection keeps it from
+ * being written again. The configuration of a connection is recorded once, when it first appears in the
+ * chain.
+ *
+ * The record carries the limit names and the numbers only, so it is stored as it is: redaction is for the
+ * text an agent produced, and redacting it would hide the names that make the record readable. */
+static bool ledger_record_work_limits(ledger_store *store) {
+    static const struct { const char *name; fsql_limit_t which; } limits[] = {
+        { "search_work",         FSQL_LIMIT_SEARCH_WORK },
+        { "subset_work",         FSQL_LIMIT_SUBSET_WORK },
+        { "periodogram_samples", FSQL_LIMIT_PERIODOGRAM_SAMPLES },
+        { "fingerprint_work",    FSQL_LIMIT_FINGERPRINT_WORK },
+        { "geometry_work",       FSQL_LIMIT_GEOMETRY_WORK },
+    };
+    size_t i;
+    for (i = 0; i < sizeof limits / sizeof limits[0]; i++) {
+        uint64_t value = 0, dflt = 0, ceiling = 0;
+        char payload[192];
+        fsql_sb actor_block, entry, record;
+        int n;
+        if (fsql_limit_get(limits[i].which, &value, &dflt, &ceiling) != FSQL_OK) continue;
+        if (value == dflt) continue;                       /* the default stands */
+        n = snprintf(payload, sizeof payload,
+                     "{\"limit\":\"%s\",\"value\":%llu,\"default\":%llu,\"ceiling\":%llu}",
+                     limits[i].name, (unsigned long long)value,
+                     (unsigned long long)dflt, (unsigned long long)ceiling);
+        if (n < 0 || (size_t) n >= sizeof payload) continue;
+        /* The shape every host writes: {"type","entry"}, with the actor block inside the entry. */
+        fsql_sb_init(&actor_block);
+        fsql_sb_puts(&actor_block, "{\"client\":\"\",\"attested\":false}");
+        fsql_sb_init(&entry);
+        entry_with_actor(&entry, payload, (size_t) n, fsql_sb_cstr(&actor_block));
+        fsql_sb_init(&record);
+        fsql_sb_printf(&record, "{\"type\":\"work_limit\",\"entry\":%s}", fsql_sb_cstr(&entry));
+        int rc = 0;
+        if (!fsql_sb_ok(&record)) rc = -1;
+        if (!rc) rc = ledger_append(store, AUDIT_LOG_KIND, record.p ? record.p : "", record.len);
+        fsql_sb_free(&actor_block); fsql_sb_free(&entry); fsql_sb_free(&record);
+        if (rc) return false;
+    }
+    return true;
+}
+
 static void audit_log_fn(duckdb_function_info info, duckdb_data_chunk in, duckdb_vector out) {
     FsqlConn *c = need_conn(info, "fractal_audit_log");
     if (!c) return;
     if (destructive_check(info, c)) return;
     if (!need_enterprise(info, "fractal_audit_log")) return;
+    /* The work limits in force are recorded with the first entry: a change of a bound is then
+       attributable from the chain alone. The record waits for the enterprise tier, which the chain
+       itself needs, so it is written here rather than when the extension loads. */
+    if (!c->work_limits_recorded) {
+        fsql_mu_lock(&c->mu);
+        int ok = ledger_record_work_limits((ledger_store *)c->store);
+        fsql_mu_unlock(&c->mu);
+        if (ok) c->work_limits_recorded = 1;
+    }
     idx_t n = duckdb_data_chunk_get_size(in);
     idx_t ncols = duckdb_data_chunk_get_column_count(in);
     bool *res = (bool *)duckdb_vector_get_data(out);
@@ -506,20 +562,20 @@ static void audit_unpack_fn(duckdb_function_info info, duckdb_data_chunk in, duc
 
 #define V  FSQL_FN_VOLATILE
 static const fsql_scalar_def kLedgerDefs[] = {
-    { "fractal_ledger_flush",       0, { 0 }, FSQL_T_BOOLEAN, ledger_flush_fn,       fsql_bind_capture_conn, V },
-    { "fractal_ledger_load",        0, { 0 }, FSQL_T_BOOLEAN, ledger_load_fn,        fsql_bind_capture_conn, V },
-    { "fractal_ledger_compact",     0, { 0 }, FSQL_T_BOOLEAN, ledger_compact_fn,     fsql_bind_capture_conn, V },
-    { "fractal_ledger_reset_soft",  0, { 0 }, FSQL_T_BOOLEAN, ledger_reset_soft_fn,  fsql_bind_capture_conn, V },
-    { "fractal_ledger_reset_hard",  0, { 0 }, FSQL_T_BOOLEAN, ledger_reset_hard_fn,  fsql_bind_capture_conn, V },
-    { "fractal_lock_destructive",   0, { 0 }, FSQL_T_VARCHAR, lock_destructive_fn,   fsql_bind_capture_conn, V },
+    { "fractal_ledger_flush",       0, { 0 }, FSQL_T_BOOLEAN, ledger_flush_fn,       fsql_bind_capture_conn, V | FSQL_FN_STATE },
+    { "fractal_ledger_load",        0, { 0 }, FSQL_T_BOOLEAN, ledger_load_fn,        fsql_bind_capture_conn, V | FSQL_FN_STATE },
+    { "fractal_ledger_compact",     0, { 0 }, FSQL_T_BOOLEAN, ledger_compact_fn,     fsql_bind_capture_conn, V | FSQL_FN_STATE },
+    { "fractal_ledger_reset_soft",  0, { 0 }, FSQL_T_BOOLEAN, ledger_reset_soft_fn,  fsql_bind_capture_conn, V | FSQL_FN_STATE },
+    { "fractal_ledger_reset_hard",  0, { 0 }, FSQL_T_BOOLEAN, ledger_reset_hard_fn,  fsql_bind_capture_conn, V | FSQL_FN_STATE },
+    { "fractal_lock_destructive",   0, { 0 }, FSQL_T_VARCHAR, lock_destructive_fn,   fsql_bind_capture_conn, V | FSQL_FN_STATE },
     { "fractal_ledger_truth_count", 0, { 0 }, FSQL_T_BIGINT,  ledger_truth_count_fn, fsql_bind_capture_conn, 0 },
     { "fractal_ledger_shadow_count",0, { 0 }, FSQL_T_BIGINT,  ledger_shadow_count_fn,fsql_bind_capture_conn, 0 },
 
     { "fractal_ledger_verify",      0, { 0 },               FSQL_T_VARCHAR, ledger_verify_fn, fsql_bind_capture_conn, 0 },
     { "fractal_ledger_verify",      1, { FSQL_T_INTEGER },  FSQL_T_VARCHAR, ledger_verify_fn, fsql_bind_capture_conn, 0 },
 
-    { "fractal_audit_log",          2, { FSQL_T_VARCHAR, FSQL_T_VARCHAR },                 FSQL_T_BOOLEAN, audit_log_fn, fsql_bind_capture_conn, V },
-    { "fractal_audit_log",          3, { FSQL_T_VARCHAR, FSQL_T_VARCHAR, FSQL_T_VARCHAR }, FSQL_T_BOOLEAN, audit_log_fn, fsql_bind_capture_conn, V },
+    { "fractal_audit_log",          2, { FSQL_T_VARCHAR, FSQL_T_VARCHAR },                 FSQL_T_BOOLEAN, audit_log_fn, fsql_bind_capture_conn, V | FSQL_FN_STATE },
+    { "fractal_audit_log",          3, { FSQL_T_VARCHAR, FSQL_T_VARCHAR, FSQL_T_VARCHAR }, FSQL_T_BOOLEAN, audit_log_fn, fsql_bind_capture_conn, V | FSQL_FN_STATE },
 
     { "fractal_audit_unpack",       1, { FSQL_T_BLOB }, FSQL_T_VARCHAR, audit_unpack_fn, fsql_bind_capture_conn, 0 },
 };

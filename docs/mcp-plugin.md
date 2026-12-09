@@ -157,7 +157,7 @@ Each handle owns a DuckDB connection of its own, so the state is dropped in one 
 | a JSON object (`context`, `options`, `payload`, `meta_filter`) | its JSON text |
 | text, integers, numbers, booleans | the same type, with an explicit `CAST` |
 
-Optional arguments you skip are left off. An optional argument that sits before one you did give is filled with its documented default, or with `NULL` for an optional text column; where there is no default the call is refused (`X is required when a later optional argument is given`).
+Optional arguments you skip are left off, except where the function needs them in its call: those are passed with their documented default (a skipped list of table names means every table). An optional argument that sits before one you did give is filled with its documented default. One with no default is passed as the function itself treats a missing value: `NULL` (a text column, a list of table names, a cohort, previous weights, a seed an agent takes), or seed `0` for `fractal_optimize_portfolio`.
 A few arguments only make sense together (`filter_col` needs `filter_val`) and are checked before the engine is called.
 
 Results are always a JSON object: a struct as its fields, a number or string as `{"value": ...}`, a vector as `{"vector": [...], "dim": n}`, a list as `{"items": [...]}`, raw bytes as `{"hex": ..., "bytes": n}`, and a table function as `{"rows": [...], "row_count": n}`.
@@ -404,7 +404,7 @@ Every environment variable the server reads, and what it does.
 
 **The catalog is data.** `mcp/tools.spec.json` lists every function with its parameters; `python3 mcp/scripts/gen_spec_inc.py` regenerates the compiled-in copy. A new extension function is one new entry.
 
-**Cancellation.** `$/cancel` calls `duckdb_interrupt` on the session's connection. DuckDB stops its own work at once; a function that is deep inside the extension's C code (a long search) finishes its current step first.
+**Cancellation.** `$/cancel` calls `duckdb_interrupt` on the session's connection. DuckDB stops its own work at once; a function that is deep inside the extension's C code (a long search) finishes its current step first. It reaches only the call the cancelling client made: the in-flight calls are keyed by the client and the request id together, so two clients using the same request id do not interfere with each other.
 
 **Platforms.** Linux and macOS with a matching `libduckdb`. The extension and `libduckdb` must be the same DuckDB version. On macOS the server uses Homebrew's OpenSSL (`brew install openssl@3`); the release bundle ships `libduckdb.dylib` beside it, and the extension itself does not need OpenSSL.
 

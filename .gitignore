@@ -116,17 +116,7 @@ build-native-ubsan/
 /demo/vse_tel.sql
 
 # Internal working notes
-/duckdbtodoplan.txt
-/todo.txt
-/changes-port.txt
-/port-status-*.md
 /changes_v*.patch
-
-# Compliance working papers (kept out of the published tree)
-/COMPLIANCE_AUDIT.md
-/REMEDIATION_LOG.md
-/REMEDIATION_PROMPT.md
-/remediation-prompt.md
 
 # Python bytecode caches
 __pycache__/

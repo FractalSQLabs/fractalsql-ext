@@ -41,7 +41,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-VERSION="2.0.2"
+VERSION="2.0.3"
 DIST_DIR="dist/packages"
 mkdir -p "${DIST_DIR}"
 

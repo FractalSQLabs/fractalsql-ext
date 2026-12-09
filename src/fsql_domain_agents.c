@@ -1706,7 +1706,8 @@ DA_ENTRY(diverse_portfolios)
 #define BIG FSQL_T_BIGINT
 #define DBL FSQL_T_DOUBLE
 #define BOOL FSQL_T_BOOLEAN
-#define ENG(name, n, fn, ...) { name, n, { __VA_ARGS__ }, T, fn##_scalar, fsql_bind_capture_conn, FSQL_FN_SPECIAL_NULL }
+/* every engine may write the audit ledger, and some change the diversity state or run generated SQL */
+#define ENG(name, n, fn, ...) { name, n, { __VA_ARGS__ }, T, fn##_scalar, fsql_bind_capture_conn, FSQL_FN_SPECIAL_NULL | FSQL_FN_STATE }
 
 static const fsql_scalar_def kDomainDefs[] = {
     ENG("fractal_agent_anomaly_triage", 5, anomaly_triage, T, T, T, T, T),

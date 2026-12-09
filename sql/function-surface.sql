@@ -17,12 +17,12 @@
 -- See sql/load_extension.sql for the full sequence.
 --
 -- ---------------------------------------------------------------------
--- 2. Function surface (2.0.2, Community sovereign build)
+-- 2. Function surface (2.0.3, Community sovereign build)
 -- ---------------------------------------------------------------------
 --
 -- Smoke + search:
 --   fractal_edition() -> VARCHAR                        -- 'Community'
---   fractal_version() -> VARCHAR                        -- '2.0.2'
+--   fractal_version() -> VARCHAR                        -- '2.0.3'
 --   fractal_sfs_converge(vector, query) -> DOUBLE                -- Sniper, memoized
 --     (raw-SFS best-point mode overloads:
 --      fractal_sfs_converge(query[, iterations, population_size,

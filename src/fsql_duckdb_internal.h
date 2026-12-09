@@ -64,7 +64,7 @@
 /* ------------------------------------------------------------------ */
 
 /* Extension version. Single source of truth for fractal_version(). */
-#define FSQL_DUCKDB_VERSION_STR   "2.0.2"
+#define FSQL_DUCKDB_VERSION_STR   "2.0.3"
 #define FSQL_DUCKDB_EDITION_STR   "Community"
 
 /* SFS tuning defaults for fractal_sfs_converge. */
@@ -95,8 +95,24 @@
  * diffusion_factor x dim. Each factor is in range on its own, so only the
  * product can catch a call that would run effectively forever inside the host
  * process. The same bound the other engines apply (about 30 ns a unit, so
- * 2^31 is roughly a minute). */
+ * 2^31 is roughly a minute). This is the default; the bound in force is the
+ * engine's, which the host may raise from the environment. */
 #define FSQL_SEARCH_MAX_WORK  2147483648ULL
+
+/* The work limit in force for a bound. The engine holds the limit
+ * process-wide and the host may raise it from the environment, so the bound
+ * is read from the engine rather than kept here: the check this extension
+ * makes before the work and the check the engine makes then agree. The
+ * default stands if the engine cannot say which limit is in force. */
+static inline unsigned long long
+fsql_limit_in_force(fsql_limit_t which, unsigned long long dflt)
+{
+    uint64_t v = 0;
+    if (fsql_limit_get(which, &v, NULL, NULL) != FSQL_OK) {
+        return dflt;
+    }
+    return (unsigned long long)v;
+}
 
 /* ------------------------------------------------------------------ */
 /* Reasoning tiers                                                     */
@@ -203,6 +219,7 @@ typedef struct FsqlConn {
     int                 destructive_locked;  /* set by fractal_lock_destructive(); never cleared */
     int                 da_diversify;        /* the domain agents' own diversify flag (engines F, I)    */
     int                 retention_applied;   /* the ledger retention mode given to the core: 0 fade (its default), 1 exact */
+    int                 work_limits_recorded;/* the work limits in force are in this connection's chain already */
 } FsqlConn;
 
 /* Gives the configured ledger retention (FRACTALSQL_LEDGER_RETENTION, key ledger_retention) to the connection's core

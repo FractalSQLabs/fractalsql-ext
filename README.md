@@ -118,7 +118,7 @@ fully functional and Cognition/Agency return clean precondition errors.
 
 ```
 fractal_edition() -> VARCHAR                     -- 'Community'
-fractal_version() -> VARCHAR                     -- '2.0.2'
+fractal_version() -> VARCHAR                     -- '2.0.3'
 fractal_sfs_converge(vector DOUBLE[], query DOUBLE[]) -> DOUBLE
 fractal_sfs_converge_debug(vector, k, max_iter, mdn) -> VARCHAR
 fractal_search_explore(column, query[, options])           -- Scout aggregate
@@ -155,7 +155,7 @@ The file name includes the DuckDB version it targets. See the
 ```sql
 LOAD '/path/to/fractalsql.v1.5.6.linux_amd64.duckdb_extension';
 SELECT fractal_edition(), fractal_version();
--- returns: ('Community', '2.0.2')
+-- returns: ('Community', '2.0.3')
 ```
 
 3. **Or programmatic (Python / Node / R)**:
@@ -236,7 +236,7 @@ make                # native build -> dist/<platform>/ (Linux and macOS)
 ./build.sh amd64    # in Docker (glibc 2.34 baseline), one file per DuckDB version:
 ./build.sh arm64    #   dist/<arch>/fractalsql.v1.4.5.linux_<arch>.duckdb_extension
                     #   dist/<arch>/fractalsql.v1.5.6.linux_<arch>.duckdb_extension
-                    #   dist/<arch>/fractalsql.v2.0.2.linux_<arch>.duckdb_extension
+                    #   dist/<arch>/fractalsql.v2.0.3.linux_<arch>.duckdb_extension
 ```
 
 On Windows, run `scripts\windows\build.bat` from a Developer Command Prompt

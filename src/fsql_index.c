@@ -2756,13 +2756,13 @@ static const fsql_scalar_def kIndexDefs[] = {
     { "fractal_search", 3, { LD, I, I },              LD, fi_renamed_fn, NULL, 0 },
     { "fractal_search", 4, { LD, I, I, I },           LD, fi_renamed_fn, NULL, 0 },
     /* the management functions */
-    { "fractal_index_create", 2, { V, V },             V, fi_create_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_index_create", 3, { V, V, V },          V, fi_create_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_index_rebuild", 1, { V },               V, fi_rebuild_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_index_refresh", 1, { V },               V, fi_refresh_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_index_ensure", 2, { V, V },             V, fi_ensure_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_index_ensure", 3, { V, V, V },          V, fi_ensure_fn, NULL, FSQL_FN_VOLATILE },
-    { "fractal_index_drop", 1, { V },                 FSQL_T_BIGINT, fi_drop_fn, NULL, FSQL_FN_VOLATILE },
+    { "fractal_index_create", 2, { V, V },             V, fi_create_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_index_create", 3, { V, V, V },          V, fi_create_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_index_rebuild", 1, { V },               V, fi_rebuild_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_index_refresh", 1, { V },               V, fi_refresh_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_index_ensure", 2, { V, V },             V, fi_ensure_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_index_ensure", 3, { V, V, V },          V, fi_ensure_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_index_drop", 1, { V },                 FSQL_T_BIGINT, fi_drop_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
     { "fractal_index_info", 1, { V },                 V, fi_info_fn, NULL, 0 },
 };
 

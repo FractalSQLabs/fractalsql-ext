@@ -40,6 +40,7 @@ bool fsql_review_passed(const char *reply);
 
 /* EXPLAIN (FORMAT json) names its operators as "name": "DELETE" ... */
 bool fsql_plan_has_modifying_operator(const char *json);
+bool fsql_plan_has_delete_operator(const char *json);
 
 /* Split text into chunks of at most `size` characters (code points) and write a malloc'd JSON array of {"no","start","end","text"} to *out
  * (free() it). mode: 0 fixed, 1 paragraph, 2 sentence. The same algorithm, with the same output, runs in every FractalSQL host. Returns 0,

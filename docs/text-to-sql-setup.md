@@ -71,6 +71,41 @@ SELECT * FROM fractal_sql_agent(
     ['orders', 'customers'], 2, false);
 ```
 
+## Running generated SQL
+
+`fractal_sql_agent` and `fractal_agent_data_analyst` run a validated statement only when the caller passes `auto_execute` true. The setting `auto_execute` (`SELECT fractal_config_set('auto_execute', 'strict');`, or `FRACTALSQL_AUTO_EXECUTE` in the environment) decides what such a request may do:
+
+| Value | A call that asks for execution |
+| --- | --- |
+| `off` | Refused before the model is called: `execution is disabled`. |
+| `on` (default) | The statement is validated, then run. |
+| `strict` | As `on`, and the statement may not call the model: a statement that reaches `fractal_reason`, `fractal_embed` or a function built on them, also through a macro or view, is returned to the model for another attempt (`validation_failed` if every attempt does it). |
+
+A call that does not ask for execution behaves the same in all three: the statement is validated, returned and not run. Your own SQL, `fractal_text_to_sql` and the agents' own model calls are not affected. An unrecognised value in the environment counts as `off`.
+
+## What generated SQL may not do
+
+A statement the model wrote may read, and with `select_insert_update` it may
+also insert and update. In both modes:
+
+- It is refused when it calls a function that changes FractalSQL's state by
+  name: indexes, vectorizers, settings, diversification, the feature store,
+  the audit ledger, `fractal_release` and the agents.
+- It may not delete rows, including through a CTE.
+- The state-changing functions also refuse to run in it when it reaches them
+  through your own macros or views (`... not available to generated SQL`).
+  Your own calls to those macros are unaffected.
+- When it is only being checked (`fractal_text_to_sql`, or
+  `fractal_sql_agent` with `auto_execute` false), the model is not called on
+  its behalf. DuckDB evaluates constant arguments while planning, so a
+  statement that needs a model result to be planned at all, for example
+  `fractal_embed('...')` passed straight to a table function, is rejected with
+  that reason.
+
+These rules cover extension functions. DuckDB's own functions that read files
+or URLs are not restricted by them: if the statement may run
+(`auto_execute`), limit file and network access in DuckDB itself.
+
 ## `fractal_schema_context(table_names[, query_hint]) -> VARCHAR`
 
 Pure catalog introspection (no LLM call), reading DuckDB's own

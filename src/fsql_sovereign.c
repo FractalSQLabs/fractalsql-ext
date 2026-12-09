@@ -67,11 +67,13 @@
 
 /* Most random draws one fingerprint (n_bits x vector length) may cost: about
  * 4 ns each, so 2^28 is roughly a second, and the loop cannot be interrupted.
- * The same bound as the core's and the other engines'. */
+ * The same bound as the core's and the other engines'. This is the default;
+ * the bound in force is the engine's. */
 #define FSQL_FINGERPRINT_MAX_WORK 268435456
 
 /* Most work one k-subset optimisation may cost (items x k, about 3 us a unit,
- * so 2^24 is roughly a minute). The same bound as the core's. */
+ * so 2^24 is roughly a minute). The same bound as the core's. This is the
+ * default; the bound in force is the engine's. */
 #define FSQL_SUBSET_MAX_WORK 16777216
 #define MAX_CYCLE_DETECT_LEN  ((size_t)1000000)
 #define MAX_SPECTROGRAM_FRAMES 4096
@@ -401,6 +403,8 @@ static void state_fingerprint_fn(duckdb_function_info info, duckdb_data_chunk in
     const uint64_t *sdv = ncols >= 3 ? fsql_col_validity(in, 2) : NULL;
     fsql_list vl;
     uint8_t *buf = NULL; size_t buf_cap = 0;
+    const unsigned long long fingerprint_limit =
+        fsql_limit_in_force(FSQL_LIMIT_FINGERPRINT_WORK, FSQL_FINGERPRINT_MAX_WORK);
     fsql_list_open(&vl, duckdb_data_chunk_get_vector(in, 0));
     for (idx_t i = 0; i < n; i++) {
         const double *v; size_t vn;
@@ -411,8 +415,8 @@ static void state_fingerprint_fn(duckdb_function_info info, duckdb_data_chunk in
         double seed = sd ? sd[i] : 0.0;
         if (vn == 0 || vn > MAX_FINGERPRINT_DIM) { fsql_fn_error(info, "fractalsql: v dim %zu out of range [1, %zu]", vn, MAX_FINGERPRINT_DIM); goto done; }
         if (n_bits <= 0 || n_bits > MAX_FINGERPRINT_BITS) { fsql_fn_error(info, "fractalsql: n_bits %lld out of range [1, %d]", (long long)n_bits, MAX_FINGERPRINT_BITS); goto done; }
-        if (vn > 0 && (size_t)n_bits > (size_t)FSQL_FINGERPRINT_MAX_WORK / vn) {
-            fsql_fn_error(info, "fractalsql: n_bits x vector length must not exceed %d", FSQL_FINGERPRINT_MAX_WORK);
+        if (vn > 0 && (size_t)n_bits > fingerprint_limit / vn) {
+            fsql_fn_error(info, "fractalsql: n_bits x vector length must not exceed %llu", fingerprint_limit);
             goto done;
         }
         size_t n_bytes = ((size_t)n_bits + 7) / 8;
@@ -1003,6 +1007,8 @@ static void optimize_subset_fn(duckdb_function_info info, duckdb_data_chunk in, 
     const uint64_t *tvv = ncols > 4 ? fsql_col_validity(in, 4) : NULL;
     const int64_t *sv = ncols > 5 ? (const int64_t *)fsql_col_data(in, 5) : NULL;
     const uint64_t *svv = ncols > 5 ? fsql_col_validity(in, 5) : NULL;
+    const unsigned long long subset_limit =
+        fsql_limit_in_force(FSQL_LIMIT_SUBSET_WORK, FSQL_SUBSET_MAX_WORK);
     fsql_list_open(&il, duckdb_data_chunk_get_vector(in, 0));
     fsql_list_open(&ul, duckdb_data_chunk_get_vector(in, 1));
     if (ncols > 3) fsql_list_open(&pl, duckdb_data_chunk_get_vector(in, 3));
@@ -1020,8 +1026,8 @@ static void optimize_subset_fn(duckdb_function_info info, duckdb_data_chunk in, 
         size_t n_items = in_n;
         if (ubn != n_items) { fsql_fn_error(info, "fractalsql: upper_bounds length (%zu) must match item_values length (%zu)", ubn, n_items); goto done; }
         if (k32 <= 0 || (size_t)k32 > n_items) { fsql_fn_error(info, "fractalsql: k must satisfy 1 <= k <= n_items (%zu)", n_items); goto done; }
-        if ((unsigned long long)n_items * (unsigned long long)k32 > FSQL_SUBSET_MAX_WORK) {
-            fsql_fn_error(info, "fractalsql: item count x k must not exceed %llu", FSQL_SUBSET_MAX_WORK);
+        if ((unsigned long long)n_items * (unsigned long long)k32 > subset_limit) {
+            fsql_fn_error(info, "fractalsql: item count x k must not exceed %llu", subset_limit);
             goto done;
         }
         if (ncols > 3) {
@@ -1526,20 +1532,20 @@ static const fsql_scalar_def kSovereignScalars[] = {
     { "fractal_optimize_subset", 6, { LD, LD, I32, LD, D, FSQL_T_BIGINT }, FSQL_T_STRUCT_DOUBLE_LIST, optimize_subset_fn, NULL, FSQL_FN_SPECIAL_NULL, kSubsetFields },
 
     /* diversify + feedback: per-connection, side-effecting */
-    { "fractal_diversify_enable",  0, { 0 }, FSQL_T_BOOLEAN, diversify_enable_fn,  fsql_bind_capture_conn, FSQL_FN_VOLATILE },
-    { "fractal_diversify_disable", 0, { 0 }, FSQL_T_BOOLEAN, diversify_disable_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE },
-    { "fractal_diversify_set_params", 0, { 0 },                                    FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL },
-    { "fractal_diversify_set_params", 1, { I32 },                                  FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL },
-    { "fractal_diversify_set_params", 2, { I32, D },                               FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL },
-    { "fractal_diversify_set_params", 3, { I32, D, D },                            FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL },
-    { "fractal_diversify_set_params", 4, { I32, D, D, D },                         FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL },
-    { "fractal_diversify_set_params", 5, { I32, D, D, D, I32 },                    FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL },
-    { "fractal_diversify_set_params", 6, { I32, D, D, D, I32, I32 },               FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL },
+    { "fractal_diversify_enable",  0, { 0 }, FSQL_T_BOOLEAN, diversify_enable_fn,  fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_diversify_disable", 0, { 0 }, FSQL_T_BOOLEAN, diversify_disable_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_diversify_set_params", 0, { 0 },                                    FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL | FSQL_FN_STATE },
+    { "fractal_diversify_set_params", 1, { I32 },                                  FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL | FSQL_FN_STATE },
+    { "fractal_diversify_set_params", 2, { I32, D },                               FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL | FSQL_FN_STATE },
+    { "fractal_diversify_set_params", 3, { I32, D, D },                            FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL | FSQL_FN_STATE },
+    { "fractal_diversify_set_params", 4, { I32, D, D, D },                         FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL | FSQL_FN_STATE },
+    { "fractal_diversify_set_params", 5, { I32, D, D, D, I32 },                    FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL | FSQL_FN_STATE },
+    { "fractal_diversify_set_params", 6, { I32, D, D, D, I32, I32 },               FSQL_T_BOOLEAN, diversify_set_params_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_SPECIAL_NULL | FSQL_FN_STATE },
     { "fractal_detect_collapse",   0, { 0 }, D,             detect_collapse_fn, fsql_bind_capture_conn, 0 },
     { "fractal_explain_result",    0, { 0 }, FSQL_T_VARCHAR, explain_result_fn, fsql_bind_capture_conn, 0 },
-    { "fractal_feedback_report",   2, { FSQL_T_BIGINT, FSQL_T_VARCHAR },      FSQL_T_BOOLEAN, feedback_report_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE },
-    { "fractal_feedback_report",   3, { FSQL_T_BIGINT, FSQL_T_VARCHAR, I32 }, FSQL_T_BOOLEAN, feedback_report_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE },
-    { "fractal_isolate_background",1, { FSQL_T_BIGINT },                      FSQL_T_BOOLEAN, isolate_background_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE },
+    { "fractal_feedback_report",   2, { FSQL_T_BIGINT, FSQL_T_VARCHAR },      FSQL_T_BOOLEAN, feedback_report_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_feedback_report",   3, { FSQL_T_BIGINT, FSQL_T_VARCHAR, I32 }, FSQL_T_BOOLEAN, feedback_report_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_isolate_background",1, { FSQL_T_BIGINT },                      FSQL_T_BOOLEAN, isolate_background_fn, fsql_bind_capture_conn, FSQL_FN_VOLATILE | FSQL_FN_STATE },
 };
 
 static const fsql_table_def kSovereignTables[] = {

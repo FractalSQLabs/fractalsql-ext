@@ -112,7 +112,8 @@ static const char *denied_prefix(const char *name) {
     static const char *const kDenied[] = {
         "fractal_audit_log", "fractal_ledger_", "fractal_lock_destructive", "fractal_vectorizer_", "fractal_diversify_",
         "fractal_feedback_report", "fractal_isolate_background", "fractal_sql_agent", "fractal_agent_", "fractal_store_",
-        "fractal_config_set", NULL };
+        "fractal_config_set", "fractal_index_create", "fractal_index_rebuild", "fractal_index_drop", "fractal_index_refresh",
+        "fractal_index_ensure", "fractal_release", NULL };
     for (int k = 0; kDenied[k]; k++)
         if (!strncmp(name, kDenied[k], strlen(kDenied[k]))) return kDenied[k];
     return NULL;
@@ -195,8 +196,7 @@ const char *fsql_denied_function_call(const char *sql) {
 }
 
 /* EXPLAIN (FORMAT json) names its operators as "name": "DELETE" ... */
-bool fsql_plan_has_modifying_operator(const char *json) {
-    static const char *const ops[] = { "DELETE", "INSERT", "UPDATE", "MERGE_INTO", "MERGE", NULL };
+static bool plan_names_any(const char *json, const char *const *ops) {
     const char *p = json;
     while ((p = strstr(p, "\"name\"")) != NULL) {
         p += 6;
@@ -209,6 +209,16 @@ bool fsql_plan_has_modifying_operator(const char *json) {
         }
     }
     return false;
+}
+
+bool fsql_plan_has_modifying_operator(const char *json) {
+    static const char *const ops[] = { "DELETE", "INSERT", "UPDATE", "MERGE_INTO", "MERGE", NULL };
+    return plan_names_any(json, ops);
+}
+
+bool fsql_plan_has_delete_operator(const char *json) {
+    static const char *const ops[] = { "DELETE", "MERGE_INTO", "MERGE", NULL };
+    return plan_names_any(json, ops);
 }
 
 /* ------------------------------------------------------------------ chunking */

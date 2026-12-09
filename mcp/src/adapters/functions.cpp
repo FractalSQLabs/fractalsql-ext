@@ -27,6 +27,10 @@ namespace
         bool        required = true, named = false;
         Json        def = nullptr;
         std::vector<std::string> needs;   // other parameters that must be given whenever this one is
+        // What to pass when this argument has no default, is left out, and a later one is given: the value the
+        // engine itself assumes. A null fill is a value the engine reads as "not given". Not part of the tool's schema.
+        bool        hasFill = false;
+        Json        fill = nullptr;
     };
     struct SpecTool
     {
@@ -38,6 +42,8 @@ namespace
         std::string sql;
         bool        readOnly = true, destructive = false, openWorld = false;
         bool        secret = false;   // args/result may carry content a client should not echo or log casually
+        // The fewest positional arguments the engine accepts, where that is more than the required ones.
+        int         minArgs = 0;
         std::vector<SpecParam> params;
         bool        rows() const { return kind == "table"; }
     };
@@ -59,12 +65,14 @@ namespace
                 s.readOnly = t.at( "readOnly" ); s.destructive = t.at( "destructive" ); s.openWorld = t.at( "openWorld" );
                 s.secret = t.value( "secret", false );
                 s.sql = t.value( "sql", s.name );
+                s.minArgs = t.value( "min_args", 0 );
                 for( const Json& p : t.at( "params" ) )
                 {
                     SpecParam q;
                     q.name = p.at( "name" ); q.type = p.at( "type" ); q.duck = p.at( "duck" ); q.desc = p.value( "desc", std::string() );
                     q.required = p.at( "required" ); q.named = p.value( "named", false );
                     q.def = p.contains( "default" ) ? p.at( "default" ) : Json( nullptr );
+                    if( p.contains( "fill" ) ) { q.hasFill = true; q.fill = p.at( "fill" ); }
                     if( p.contains( "needs" ) ) for( const Json& n : p.at( "needs" ) ) q.needs.push_back( n.get<std::string>() );
                     s.params.push_back( std::move( q ) );
                 }
@@ -332,6 +340,9 @@ namespace
             }
             last = tail;
         }
+        // DuckDB has no default arguments: a call shorter than the engine's shortest signature does not bind,
+        // so the skipped trailing arguments are passed with their documented defaults.
+        last = std::max( last, t.minArgs - 1 );
         for( int i = 0; i <= last; ++i )
         {
             const SpecParam& p = t.params[ static_cast<std::size_t>( i ) ];
@@ -339,14 +350,16 @@ namespace
             auto it = provided.find( p.name );
             if( it != provided.end() ) { push( "", it->second.first, std::move( it->second.second ) ); continue; }
             if( p.required ) throw ToolError( ErrorClass::Schema, "missing required argument: " + p.name );
-            if( p.def.is_null() )
+            const Json& stand = p.def.is_null() ? p.fill : p.def;
+            if( stand.is_null() )
             {
-                // A skipped optional text column or JSON document is "not given": the engine reads a NULL that way.
-                if( p.type == "str" || p.type == "json" ) { push( "", "CAST(? AS " + p.duck + ")", BindValue::null() ); continue; }
+                // A skipped optional text column, text list or JSON document is "not given": the engine reads a NULL that
+                // way, as it does for the arguments the catalog marks with a null fill.
+                if( p.hasFill || p.type == "str" || p.type == "strs" || p.type == "json" ) { push( "", "CAST(? AS " + p.duck + ")", BindValue::null() ); continue; }
                 throw ToolError( ErrorClass::Schema, p.name + " is required when a later optional argument is given" );
             }
             std::string frag; std::map<std::string, std::size_t> ignore;
-            BindValue bv = encode( p, p.def, frag, ignore );
+            BindValue bv = encode( p, stand, frag, ignore );
             push( "", frag, std::move( bv ) );
         }
         for( const SpecParam& p : t.params )
@@ -406,7 +419,8 @@ namespace
                 continue;
             }
             if( p.required ) throw ToolError( ErrorClass::Schema, "missing required argument: " + p.name );
-            if( p.def.is_null() ) { push( "CAST(NULL AS " + p.duck + ")", BindValue::null() ); continue; }
+            // an omitted argument without a default is a literal NULL: it has no placeholder, so it takes no bound value
+            if( p.def.is_null() ) { argSql += std::string( argSql.empty() ? "" : ", " ) + "CAST(NULL AS " + p.duck + ")"; continue; }
             std::string frag; std::map<std::string, std::size_t> ignore;
             BindValue bv = encode( p, p.def, frag, ignore );
             push( frag, std::move( bv ) );
@@ -445,7 +459,7 @@ std::vector<ToolSpec> buildFunctionTools( Db& db, const RowLimitConfig& rowCfg )
             // Running the generated SQL is an explicit per-call opt-in. Without auto_execute=true
             // the statement is generated and validated by fractal_sql_agent but never run.
             s.params.push_back( ToolParam{ "auto_execute", JsonType::Boolean, false, false,
-                "Default false: only generate and validate the SQL (no execution, no analysis). true is an explicit opt-in to run the generated SQL under this connection's role and analyse the real result.", false } );
+                "Default false: only generate and validate the SQL (no execution, no analysis). true is an explicit opt-in to run the generated SQL under this connection's role and analyse the real result. The operator setting auto_execute can refuse execution ('off') or stop the generated statement from calling the model ('strict').", false } );
             static std::deque<std::string> ownedDesc;           // description is a view; keep the text alive
             ownedDesc.push_back( std::string( t.desc ) + " auto_execute defaults to FALSE: the call then only generates and validates SQL (analysis null). Pass auto_execute=true to run it." );
             s.description = ownedDesc.back();
@@ -458,8 +472,6 @@ std::vector<ToolSpec> buildFunctionTools( Db& db, const RowLimitConfig& rowCfg )
                 const SpecTool* sa = nullptr;
                 for( const SpecTool& c : specs() ) if( c.name == "fractal_sql_agent" ) { sa = &c; break; }
                 if( !sa ) throw ToolError( ErrorClass::Schema, "fractal_sql_agent is not available in this build" );
-                if( !a2.contains( "table_names" ) || a2.at( "table_names" ).is_null() )
-                    throw ToolError( ErrorClass::Schema, "table_names is required unless auto_execute=true" );
                 a2.erase( "context" );
                 if( !a2.contains( "max_retries" ) || a2.at( "max_retries" ).is_null() ) a2[ "max_retries" ] = 2;   // the analyst declares it optional (default 2); fractal_sql_agent requires it
                 a2[ "auto_execute" ] = false;

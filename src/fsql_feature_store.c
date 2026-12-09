@@ -177,8 +177,8 @@ static void mine_list_fn(duckdb_function_info info, duckdb_data_chunk in, duckdb
 
 #define V FSQL_T_VARCHAR
 static const fsql_scalar_def kFeatureDefs[] = {
-    { "fractal_store_morphology",         2, { FSQL_T_BIGINT, V },                 V, store_fn,      NULL, FSQL_FN_VOLATILE },
-    { "fractal_store_morphology",         2, { FSQL_T_BIGINT, FSQL_T_LIST_DOUBLE }, V, store_list_fn, NULL, FSQL_FN_VOLATILE },
+    { "fractal_store_morphology",         2, { FSQL_T_BIGINT, V },                 V, store_fn,      NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
+    { "fractal_store_morphology",         2, { FSQL_T_BIGINT, FSQL_T_LIST_DOUBLE }, V, store_list_fn, NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
     { "fractal_mine_topology_negatives",  2, { V, FSQL_T_INTEGER },                V, mine_fn,       NULL, FSQL_FN_VOLATILE },
     { "fractal_mine_topology_negatives",  2, { FSQL_T_LIST_DOUBLE, FSQL_T_INTEGER }, V, mine_list_fn,  NULL, FSQL_FN_VOLATILE },
 };

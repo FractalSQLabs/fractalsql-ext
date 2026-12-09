@@ -282,6 +282,17 @@ static void t2s_jstr(fsql_sb *b, const char *s) {
     fsql_sb_putc(b, '"');
 }
 
+/* Whether `word` occurs in `sql`, ignoring case: decides whether the plan is worth reading. */
+static bool mentions(const char *sql, const char *word) {
+    size_t n = strlen(word);
+    for (; *sql; sql++) {
+        size_t i = 0;
+        while (i < n && sql[i] && tolower((unsigned char)sql[i]) == word[i]) i++;
+        if (i == n) return true;
+    }
+    return false;
+}
+
 /* Vets `sql`. Returns 0 = allowed, 1 = refused (reason in `why`), -1 = internal failure (err). */
 static int check_statement_allowed(fsql_instance *inst, const char *sql, bool allow_write, char *why, size_t why_cap, char *err) {
     char word[64];
@@ -318,7 +329,8 @@ static int check_statement_allowed(fsql_instance *inst, const char *sql, bool al
         bool ok = type == FSQL_STMT_SELECT || (allow_write && (type == FSQL_STMT_INSERT || type == FSQL_STMT_UPDATE));
         if (!ok) REFUSED();
     }
-    if (is_with && type == FSQL_STMT_SELECT) {
+    /* select mode: a WITH must not modify. select_insert_update mode: nothing may delete, wherever the CTE sits. */
+    if ((allow_write && (mentions(sql, "delete") || mentions(sql, "merge"))) || (is_with && type == FSQL_STMT_SELECT)) {
         fsql_sb ex; fsql_sb_init(&ex);
         fsql_sb_puts(&ex, "EXPLAIN (FORMAT json) "); fsql_sb_puts(&ex, sql);
         fsql_qres r; char e2[512];
@@ -331,7 +343,7 @@ static int check_statement_allowed(fsql_instance *inst, const char *sql, bool al
                     size_t l; const char *p = fsql_str_data(&((const duckdb_string_t *)duckdb_vector_get_data(v))[i], &l);
                     char *copy = fsql_xstrndup(p, l);
                     if (!copy) { unverified = modifying = true; break; }      /* cannot read the plan: refuse (fail closed) */
-                    modifying = fsql_plan_has_modifying_operator(copy);
+                    modifying = allow_write ? fsql_plan_has_delete_operator(copy) : fsql_plan_has_modifying_operator(copy);
                     free(copy);
                 }
                 duckdb_destroy_data_chunk(&ch);
@@ -341,7 +353,7 @@ static int check_statement_allowed(fsql_instance *inst, const char *sql, bool al
         }
         fsql_sb_free(&ex);
         if (unverified) { snprintf(why, why_cap, "statement could not be verified (out of memory)"); return 1; }
-        if (modifying) { snprintf(why, why_cap, "statement contains a data-modifying CTE, which is not permitted"); return 1; }
+        if (modifying) { snprintf(why, why_cap, allow_write ? "statement deletes rows, which generated SQL may not do" : "statement contains a data-modifying CTE, which is not permitted"); return 1; }
     }
     (void)err;
     return 0;
@@ -370,10 +382,19 @@ static bool env_on(const char *name) {
     return !fsql_strcasecmp(v, "on") || !strcmp(v, "1") || !fsql_strcasecmp(v, "true") || !fsql_strcasecmp(v, "yes");
 }
 
+/* FRACTALSQL_AUTO_EXECUTE (config key auto_execute): what a request to run a generated statement may do. Unset is "on";
+ * a value that is none of the three fails closed, to "off". */
+typedef enum { AUTO_OFF, AUTO_ON, AUTO_STRICT } auto_mode;
+static auto_mode auto_execute_mode(void) {
+    const char *v = getenv("FRACTALSQL_AUTO_EXECUTE");
+    if (!v || !*v || !strcmp(v, "on")) return AUTO_ON;
+    return !strcmp(v, "strict") ? AUTO_STRICT : AUTO_OFF;
+}
+
 /* Runs the pipeline. 0 with *res filled (success or not); -1 with err for a hard failure (bad arguments,
  * input cap, a dispatch failure). */
 static int generate_and_validate(fsql_instance *inst, const char *question, char **tables, size_t ntables, int max_retries,
-                                 t2s_result *res, char *err, size_t errcap) {
+                                 bool will_execute, t2s_result *res, char *err, size_t errcap) {
     memset(res, 0, sizeof *res);
     if (max_retries <= 0 || max_retries > 20) { snprintf(err, errcap, "fractalsql: max_retries out of range [1, 20]"); return -1; }
     size_t qlen = strlen(question);
@@ -456,14 +477,21 @@ static int generate_and_validate(fsql_instance *inst, const char *question, char
         }
         set_str(&res->last_candidate, res->final_sql, strlen(res->final_sql));
         char why[2048];
+        /* the checks plan the statement: mark it, and keep the model out of it unless the caller asked for it to run */
+        unsigned check_flags = FSQL_GEN_MARK | (!will_execute ? FSQL_GEN_NO_PROVIDER : auto_execute_mode() == AUTO_STRICT ? FSQL_GEN_NO_MODEL : 0u);
+        unsigned was = fsql_generated_swap(check_flags);
         int chk = check_statement_allowed(inst, res->final_sql, allow_write, why, sizeof why, err);
+        fsql_generated_swap(was);
         if (chk < 0) goto out;
         if (chk > 0) { set_feedback(res, why); res->kind = T2S_REJECTED; continue; }
 
         fsql_sb ex; fsql_sb_init(&ex);
         fsql_sb_puts(&ex, "EXPLAIN "); fsql_sb_puts(&ex, res->final_sql);
         fsql_qres er; char e3[ERRBUF];
-        if (fsql_nested_query(inst, fsql_sb_cstr(&ex), &er, e3, sizeof e3)) {
+        was = fsql_generated_swap(check_flags);
+        int planned = fsql_nested_query(inst, fsql_sb_cstr(&ex), &er, e3, sizeof e3);
+        fsql_generated_swap(was);
+        if (planned) {
             fsql_sb_free(&ex);
             char fb[ERRBUF + 64];
             snprintf(fb, sizeof fb, "SQL does not parse or analyze: %s", e3);
@@ -522,7 +550,7 @@ static void text_to_sql_fn(duckdb_function_info info, duckdb_data_chunk in, duck
         if (!question) { fsql_fn_error(info, "fractalsql: out of memory"); return; }
         if (ncols > 1 && !chunk_str_list(in, 1, i, &names, &nn)) { free(question); fsql_fn_error(info, "fractalsql: out of memory"); return; }
         t2s_result r; char err[4096];
-        int rc = generate_and_validate(inst, question, names, nn, 3, &r, err, sizeof err);
+        int rc = generate_and_validate(inst, question, names, nn, 3, false, &r, err, sizeof err);
         free(question); free_str_list(names, nn);
         if (rc) { duckdb_scalar_function_set_error(info, err); return; }
         if (!r.success) {
@@ -578,7 +606,13 @@ static void sql_agent_bind(duckdb_bind_info info) {
     if (!question || oom) { snprintf(err, sizeof err, "fractalsql: out of memory"); goto fail; }
     if (null_arg) { snprintf(err, sizeof err, "fractalsql: max_retries/auto_execute must not be NULL"); goto fail; }
 
-    if (generate_and_validate(inst, question, names, nn, max_retries, &r, err, sizeof err)) goto fail;
+    if (fsql_generated_flags()) { snprintf(err, sizeof err, "fractalsql: a function that changes state is not available to generated SQL"); goto fail; }
+    if (auto_execute && auto_execute_mode() == AUTO_OFF) {
+        snprintf(err, sizeof err, "fractalsql: fractal_sql_agent: execution is disabled (auto_execute is 'off'); call with auto_execute false "
+                                  "to get the validated SQL without running it");
+        goto fail;
+    }
+    if (generate_and_validate(inst, question, names, nn, max_retries, auto_execute, &r, err, sizeof err)) goto fail;
     {
         const char *status = r.success ? "success" : "validation_failed";
         char *result_json = NULL;
@@ -588,7 +622,10 @@ static void sql_agent_bind(duckdb_bind_info info) {
             result_json = fsql_sb_take(&js);
         } else if (auto_execute && r.success) {
             fsql_qres er; char e3[4096];
-            if (!fsql_nested_query(inst, r.final_sql, &er, e3, sizeof e3)) {
+            unsigned was = fsql_generated_swap(FSQL_GEN_MARK | (auto_execute_mode() == AUTO_STRICT ? FSQL_GEN_NO_MODEL : 0u));
+            int failed = fsql_nested_query(inst, r.final_sql, &er, e3, sizeof e3);
+            fsql_generated_swap(was);
+            if (!failed) {
                 long long rows = 0;
                 for (duckdb_data_chunk ch = fsql_qres_next_chunk(&er); ch; ch = fsql_qres_next_chunk(&er)) {
                     rows += (long long)duckdb_data_chunk_get_size(ch);
@@ -632,8 +669,8 @@ static const fsql_scalar_def kT2sDefs[] = {
 };
 
 static const fsql_scalar_def kT2sTextDefs[] = {
-    { "fractal_text_to_sql", 1, { FSQL_T_VARCHAR },                            FSQL_T_VARCHAR, text_to_sql_fn, NULL, 0 },
-    { "fractal_text_to_sql", 2, { FSQL_T_VARCHAR, FSQL_T_LIST_VARCHAR },       FSQL_T_VARCHAR, text_to_sql_fn, NULL, 0 },
+    { "fractal_text_to_sql", 1, { FSQL_T_VARCHAR },                            FSQL_T_VARCHAR, text_to_sql_fn, NULL, FSQL_FN_MODEL },
+    { "fractal_text_to_sql", 2, { FSQL_T_VARCHAR, FSQL_T_LIST_VARCHAR },       FSQL_T_VARCHAR, text_to_sql_fn, NULL, FSQL_FN_MODEL },
 };
 static const fsql_table_def kT2sTables[] = {
     { "fractal_sql_agent", 4, { FSQL_T_VARCHAR, FSQL_T_LIST_VARCHAR, FSQL_T_INTEGER, FSQL_T_BOOLEAN }, sql_agent_bind, fsql_rowset_init, fsql_rowset_scan },

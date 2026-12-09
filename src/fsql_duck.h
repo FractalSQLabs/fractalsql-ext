@@ -56,6 +56,8 @@ typedef enum {
 /* fsql_scalar_def.flags */
 #define FSQL_FN_VOLATILE      1   /* not folded, re-evaluated per row (side effects, I/O)         */
 #define FSQL_FN_SPECIAL_NULL  2   /* NULL arguments are PASSED to the function, not short-circuited */
+#define FSQL_FN_STATE         4   /* changes state: refused in a statement the model wrote          */
+#define FSQL_FN_MODEL         8   /* calls the model: refused in such a statement under strict      */
 
 typedef struct {
     const char                    *name;
@@ -198,6 +200,16 @@ static inline bool fsql_list_out_put_f32(fsql_list_out *w, idx_t row, const floa
 void fsql_list_out_put_null(fsql_list_out *w, idx_t row);
 /* Must be called once after the last row. */
 void fsql_list_out_close(fsql_list_out *w);
+
+/* ------------------------------------------------------------ generated SQL */
+
+/* What the statement now being planned on this thread may not do. A statement written by the model is marked
+ * while it is checked and while it runs; functions that change state refuse to bind in a marked statement. */
+#define FSQL_GEN_MARK        1u   /* the statement was written by the model */
+#define FSQL_GEN_NO_PROVIDER 2u   /* ... and is only being checked: the model is not called */
+#define FSQL_GEN_NO_MODEL    4u   /* ... and is to run under auto_execute = strict: it may not call the model at all */
+unsigned fsql_generated_swap(unsigned flags);   /* sets this thread's flags and returns the previous ones */
+unsigned fsql_generated_flags(void);
 
 /* ------------------------------------------------ LIST(LIST(DOUBLE)) out */
 

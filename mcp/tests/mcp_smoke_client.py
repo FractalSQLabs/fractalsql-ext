@@ -23,6 +23,7 @@ Zero dependencies beyond the stdlib."""
 from __future__ import annotations
 
 import json
+import re
 import math
 import os
 import subprocess
@@ -246,7 +247,7 @@ def main():
     check("fractalsql://schema names the fixture tables", "docs" in sch and "metrics" in sch, sch[:200])
     cfg = json.loads(s.call("resources/read", {"uri": "fractalsql://config"})["result"]["contents"][0]["text"])
     check("fractalsql://config reports the extension version, the lock-down and no enterprise tier, and holds no secret",
-          cfg.get("extension_version") == "2.0.2" and cfg.get("locked_down") is True and cfg.get("enterprise_tier") is False
+          cfg.get("extension_version") == "2.0.3" and cfg.get("locked_down") is True and cfg.get("enterprise_tier") is False
           and "http" not in json.dumps(cfg).lower(), cfg)
     check("an unknown resource is an error", "error" in s.call("resources/read", {"uri": "fractalsql://nope"}))
     check("a bad ledger kind is an error", "error" in s.call("resources/read", {"uri": "fractalsql://ledger/9"}))
@@ -268,11 +269,45 @@ def main():
         pass
     check("$/cancel: the server stays responsive", s.call("ping", {}, timeout=90).get("result") == {} and s.alive())
     e, sc = tool(s, "fractal_version", {})
-    check("a call after a cancel works", not e and sc.get("version") == "2.0.2" and sc.get("edition") == "Community", sc)
+    check("a call after a cancel works", not e and sc.get("version") == "2.0.3" and sc.get("edition") == "Community", sc)
     rc = s.close()
     check("the stdio server exits cleanly (rc 0) when its input ends", rc == 0, rc)
 
     # ---------------------------------------------------------------- the guards
+    # auto_execute is the operator's switch: with it off the engine refuses a
+    # request to run generated SQL even though this server lets the model ask.
+    s4 = rb._Session(exe, cwd, {"FSQL_MCP_ALLOW_AUTO_EXECUTE": "true", "FRACTALSQL_AUTO_EXECUTE": "off"})
+    rb._init(s4)
+    for agent in ("fractal_sql_agent", "fractal_agent_data_analyst"):
+        e, sc = tool(s4, agent, {"question": "how many docs are there", "table_names": ["docs"], "max_retries": 1, "auto_execute": True})
+        check("auto_execute off: %s refuses to run generated SQL" % agent, e and "execution is disabled" in json.dumps(sc), sc)
+    s4.close()
+
+    # Optional arguments left out must not break the call: the engine has no default arguments, so the adapter
+    # supplies what the function needs. Any other error here is the engine's own answer to the input.
+    s5 = rb._Session(exe, cwd, {"FSQL_MCP_ALLOW_AUTO_EXECUTE": "true"})
+    rb._init(s5)
+    unbound = re.compile(r"No function matches|internal server error|parameter bind failed|is required when a later|is required unless")
+    for name, args in (("fractal_sql_agent", {"question": "how many docs are there"}),
+                       ("fractal_agent_data_analyst", {"question": "how many docs are there"}),
+                       ("fractal_agent_data_analyst", {"question": "how many docs are there", "auto_execute": True}),
+                       ("fractal_agent_data_analyst", {"question": "how many docs are there", "max_retries": 1, "auto_execute": True}),
+                       ("fractal_sfs_converge_debug", {"query": [0.1, 0.2, 0.3]}),
+                       ("fractal_dimension_drift", {"series": [float(i % 7) for i in range(128)]}),
+                       ("fractal_periodogram", {"series": [float(i % 8) for i in range(128)]}),
+                       ("fractal_chunk_text", {"text": "one two three four five", "chunk_size": 10}),
+                       # a later argument without the optional one before it that has no default
+                       ("fractal_optimize_portfolio", {"mu": [0.1, 0.2], "cov": [[0.04, 0.0], [0.0, 0.09]], "k": 1, "use_obl": False}),
+                       ("fractal_optimize_subset", {"item_values": [1.0, 3.0], "upper_bounds": [1.0, 1.0], "k": 1, "turnover_penalty": 0.5}),
+                       ("fractal_agent_diverse_portfolios", {"mu": [0.1, 0.2], "cov": [[0.04, 0.0], [0.0, 0.09]], "cardinality": 1, "context": "{}"}),
+                       ("fractal_agent_rebalance_sibling", {"mu": [0.1, 0.2], "cov": [[0.04, 0.0], [0.0, 0.09]], "cardinality": 1, "alloc_table": "docs",
+                                                            "alloc_emb_col": "embedding", "baseline_vec": [0.5, 0.5], "k": 2}),
+                       ("fractal_agent_patient_deterioration_triage", {"patient_table": "docs", "vec_col": "embedding", "query_vec": [0.1, 0.2],
+                                                                       "baseline_vec": [0.1, 0.2], "current_vec": [0.2, 0.3], "k": 2})):
+        e, sc = tool(s5, name, args)
+        check("omitted optionals: %s(%s) reaches the function" % (name, ", ".join(args)), not (e and unbound.search(json.dumps(sc))), sc)
+    s5.close()
+
     s3 = rb._Session(exe, cwd, {"FSQL_MCP_READ_ONLY": "true"})
     rb._init(s3)
     e, sc = tool(s3, "fractal_ledger_reset_hard", {})

@@ -225,6 +225,14 @@
 #                        --asan/--ubsan (a sanitizer runtime and the fault shim cannot both interpose the allocator)
 #   57  capi_oom_full    (--fault only) the same sweep at full depth (every distinct statement, 40 failure points each,
 #                        every allocation of LOAD; about 20 minutes)
+#   75  work_limits    the host's work limits: the extension is loaded into the database process, so a limit is read
+#                        from that process's environment, once, when the extension loads. A lowered limit refuses
+#                        the search it would otherwise run; a value the engine refuses leaves the default standing.
+#   76  work_limits_raise  a work limit RAISED from the environment is the limit in force: the fingerprint call the
+#                        default limit refuses (n_bits x dim past 2^28) is answered under a raised limit (2^30), and
+#                        a value the engine refuses leaves the default standing.
+#   77  work_limit_record  the work limits in force are recorded in the chain: one entry per limit whose value differs
+#                        from its default, written with the chain's first entry.
 #   --gate mcp           gates 35-40 (plus 41 with --fault)
 #
 # Gate sets:
@@ -905,6 +913,12 @@ sqlq_env() {
               < "$sqlfile" 2>&1)"
   rc=$?
   rm -f "$sqlfile"
+  # The extension runs inside the DuckDB process, so the work limits it writes
+  # to its own stderr when it loads arrive on the CLI's stderr: that line is
+  # the host's log, not the answer, so it is dropped here. The filter runs
+  # before the release line is trimmed, so a session whose only output is the
+  # release's boolean still reads as empty.
+  out="$(printf '%s\n' "$out" | grep -v '^fractalsql: work limits in force:' || true)"
   # The release is the last statement of the script and prints a boolean, so
   # its line is the last line of the output: drop it, the gates assert on the
   # output of their own statements. (A gate statement that itself answers
@@ -1171,7 +1185,7 @@ gate_01() {
 gate_02() {
   local r rc
   r=$(sqlq "SELECT fractal_version();"); rc=$?
-  expect_ok "$rc" "$r" "fractal_version() reports 2.0.2" "2.0.2"
+  expect_ok "$rc" "$r" "fractal_version() reports 2.0.3" "2.0.3"
   r=$(sqlq "SELECT fractal_edition();"); rc=$?
   expect_ok "$rc" "$r" "fractal_edition() reports Community" "Community"
   # smoke search: identical points converge onto the query point itself
@@ -3405,8 +3419,14 @@ gate_57() { oom_gate 57 capi_oom_full OOM_MAX_TRIALS=40 OOM_SAMPLE=1 OOM_LOAD_ST
 MCP_EXE=""; MCP_LIBDIR=""; MCP_EXEC=""; MCP_SAN=""; MCP_PROBES_BUILT=0; MCP_WORK=""
 # libduckdb is a C++ library, so ASan can see its operator new freed by free: that one check is off.
 mcp_san_env() {
+  # detect_deadlocks=0: the detector keeps a table of 64 mutexes and CHECK-fails
+  # (sanitizer_deadlock_detector.h) once the process holds more than that. The
+  # server links libduckdb, which alone has far more, so the abort takes the
+  # whole process down before any gate can read its output. The detector is off
+  # for the whole suite anyway: libduckdb's own locks are in the suppression
+  # file. Data races, the reason the cell exists, are unaffected.
   printf '%s\n' "ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:alloc_dealloc_mismatch=0" "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1" \
-                "TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$HERE/mcp/tests/tsan_mcp.supp:log_path=${MCP_WORK:-/tmp}/tsan"
+                "TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:detect_deadlocks=0:suppressions=$HERE/mcp/tests/tsan_mcp.supp:log_path=${MCP_WORK:-/tmp}/tsan"
 }
 # What the server and probes are compiled with, and the prefix they run under (TSan needs ASLR off on this kernel).
 MCP_RUN=""
@@ -4361,7 +4381,170 @@ gate_body() {
     71) gate_71 ;;
     72) gate_72 ;;
     73) gate_73 ;;
+    74) gate_74 ;;
+    75) gate_75 ;;
+    76) gate_76 ;;
+    77) gate_77_work_limit_record ;;
   esac
+}
+
+# 74 generated_sql: a statement the model wrote may read (and, in select_insert_update mode, insert and update), but it may
+# not change FractalSQL's state -- by name or through a macro -- and checking it never calls the model unless it will run.
+gs_agent() {   # $1 = the statement the model "writes", $2 = auto_execute; then any further statements of the session
+  local canned="$1" auto="$2"; shift 2
+  printf '%s' "$canned" > "$SQLTXT"
+  sqlq_env ${T2S_ENV[@]+"${T2S_ENV[@]}"} -- \
+    "CREATE OR REPLACE MACRO bt_gs_wdrop() AS fractal_index_drop('bt_gs_ix');" \
+    "CREATE OR REPLACE MACRO bt_gs_wcfg() AS fractal_config_set('http_model', 'bt-hijacked');" \
+    "CREATE OR REPLACE MACRO bt_gs_ask() AS fractal_reason('q');" \
+    "SELECT 'AGENT|' || execution_status || '|' || coalesce(result_json, '') FROM fractal_sql_agent('q', NULL::VARCHAR[], 1, $auto);" "$@"
+}
+
+gate_75() {
+  # The host's work limits. The extension is loaded into the database
+  # process, so a limit is read from that process's environment, once, when
+  # the extension loads.
+  local r rc
+  r=$(sqlq_env "FRACTALSQL_SEARCH_WORK_LIMIT=1" -- \
+        "SELECT fractal_sfs_converge([0.6, 0.8, 0.0, 0.0]::DOUBLE[], [0.6, 0.8, 0.0, 0.0]::DOUBLE[]);"); rc=$?
+  if [ "$rc" -ne 0 ] && grep -F <<<"$r" -q -- "search too large"; then
+    pass "75 work_limits: a lowered work limit refuses the search"
+  else
+    fail "75 work_limits: a lowered work limit did not refuse the search (rc=$rc)"
+    printf '      %s\n' "${r:0:200}"
+  fi
+  # A value the engine refuses leaves the default standing: the search still runs.
+  r=$(sqlq_env "FRACTALSQL_SEARCH_WORK_LIMIT=notanumber" -- \
+        "SELECT fractal_sfs_converge([0.6, 0.8, 0.0, 0.0]::DOUBLE[], [0.6, 0.8, 0.0, 0.0]::DOUBLE[]);"); rc=$?
+  if [ "$rc" -eq 0 ] && grep -F <<<"$r" -q -- "not a value the engine accepts"; then
+    pass "75 work_limits: a limit the engine refuses leaves the default standing"
+  else
+    fail "75 work_limits: a limit the engine refuses changed the default (rc=$rc)"
+    printf '      %s\n' "${r:0:200}"
+  fi
+}
+
+# 76 work_limits_raise: a work limit RAISED from the environment is the limit in force.
+# The extension is loaded into the database process, so the limit is read from that process's
+# environment, once, when the extension loads.
+# The probe is the fingerprint, whose cost is n_bits x dim: 65536 bits over 5000 values is past
+# the default limit (2^28) and inside a raised one (2^30), so the same call is refused by the
+# default and answered by the raised limit. A value the engine refuses leaves the default
+# standing, so the call stays refused.
+gate_76() {
+  local r rc
+  local fp="SELECT octet_length(fractal_state_fingerprint([0.5::DOUBLE for t in range(0, 5000)], 65536, 0.0));"
+  # The default limit refuses the call, and says which limit refused it.
+  r=$(sqlq "$fp"); rc=$?
+  if [ "$rc" -ne 0 ] && grep -F <<<"$r" -q -- "must not exceed 268435456"; then
+    pass "76 work_limits_raise: the default limit refuses the fingerprint"
+  else
+    fail "76 work_limits_raise: the default limit did not refuse the fingerprint (rc=$rc)"
+    printf '      %s\n' "${r:0:200}"
+  fi
+  # A raised limit answers it. The extension prints the limits in force when it
+  # loads, so the answer is the line that carries it, not the whole output.
+  r=$(sqlq_env "FRACTALSQL_FINGERPRINT_WORK_LIMIT=1073741824" -- "$fp"); rc=$?
+  if [ "$rc" -eq 0 ] && grep -Fxq -- "8192" <<<"$r"; then
+    pass "76 work_limits_raise: a raised fingerprint work limit accepts the call the default refuses"
+  else
+    fail "76 work_limits_raise: a raised fingerprint work limit did not accept the call (rc=$rc)"
+    printf '      %s\n' "${r:0:200}"
+  fi
+  # A value the engine refuses leaves the default standing: the call stays refused.
+  r=$(sqlq_env "FRACTALSQL_FINGERPRINT_WORK_LIMIT=notanumber" -- "$fp"); rc=$?
+  if [ "$rc" -ne 0 ] && grep -F <<<"$r" -q -- "must not exceed 268435456"; then
+    pass "76 work_limits_raise: a limit the engine refuses leaves the default standing"
+  else
+    fail "76 work_limits_raise: a limit the engine refuses changed the default (rc=$rc)"
+    printf '      %s\n' "${r:0:200}"
+  fi
+}
+
+# 77 work_limit_record: the work limits in force are recorded in the chain, so a change of a bound is
+# attributable from the chain alone: one entry per limit whose value differs from its default, written
+# with the chain's first entry. The chain is in memory and per connection, so the check is the number of
+# rows it holds.
+gate_77_work_limit_record() {
+  local r ent
+  ent="${FSQL_TEST_ENTERPRISE_LIB:-}"
+  if [ -z "$ent" ]; then
+    ent="$PDIR/gate77_mock_enterprise$PLUGSUF"
+    if ! command -v cc >/dev/null 2>&1 || ! cc -shared -fPIC -std=c99 -I"$HERE/include" "$HERE/test/mock_enterprise.c" -o "$ent" 2>/dev/null; then
+      fail "77 work_limit_record: the mock enterprise core did not build"; return
+    fi
+  fi
+  # A raised limit: the record has something to say.
+  r=$(sqlq_env "FRACTALSQL_ENTERPRISE_LIB=$ent" "FRACTALSQL_ENTERPRISE_REQUIRE_SIGNATURE=0" \
+        "FRACTALSQL_FINGERPRINT_WORK_LIMIT=1073741824" -- \
+        "SELECT fractal_audit_log('decision','{\"a\":1}');" \
+        "SELECT fractal_ledger_verify(2);")
+  if grep -Fq -- '"rows_verified":2' <<<"$r"; then
+    pass "77 work_limit_record: the work limits in force are recorded in the chain"
+  else
+    fail "77 work_limit_record: the chain holds no work_limit record"
+    printf '      %s\n' "${r:0:200}"
+  fi
+  # The default limits stand: the chain holds only the entry the caller made.
+  r=$(sqlq_env "FRACTALSQL_ENTERPRISE_LIB=$ent" "FRACTALSQL_ENTERPRISE_REQUIRE_SIGNATURE=0" -- \
+        "SELECT fractal_audit_log('decision','{\"a\":1}');" \
+        "SELECT fractal_ledger_verify(2);")
+  if grep -Fq -- '"rows_verified":1' <<<"$r"; then
+    pass "77 work_limit_record: the default limits stand: the chain holds only the caller's entry"
+  else
+    fail "77 work_limit_record: the chain holds more than the caller's entry"
+    printf '      %s\n' "${r:0:200}"
+  fi
+}
+
+gate_74() {
+  local r rc
+  local kept="SELECT 'KEPT|' || count(*) FROM fractal_index_list() WHERE name = 'bt_gs_ix';"
+  T2S_ENV=("FRACTALSQL_REASONING_PLUGIN=$(pj mock_reasoning_plugin)")
+  r=$(sqlq "CREATE OR REPLACE TABLE bt_gs(id INTEGER PRIMARY KEY, v DOUBLE[]);" \
+           "INSERT INTO bt_gs SELECT i, [i::DOUBLE, 1, 0] FROM range(1, 21) t(i);" \
+           "SELECT fractal_index_create('bt_gs', 'v', '{\"name\":\"bt_gs_ix\",\"nlist\":2}');"); rc=$?
+  expect_ok "$rc" "$r" "74 fixture: a table and an index" "" || return
+  r=$(gs_agent "SELECT count(*) FROM bt_gs" true); rc=$?
+  expect_ok "$rc" "$r" "74 a read runs" "AGENT|executed|"
+  r=$(gs_agent "SELECT fractal_index_drop('bt_gs_ix')" true "$kept"); rc=$?
+  expect_ok "$rc" "$r" "74 an index drop is refused by name" "AGENT|validation_failed|"
+  expect_ok "$rc" "$r" "74 ... and the index is still there" "KEPT|1"
+  r=$(gs_agent "SELECT bt_gs_wdrop()" true "$kept"); rc=$?
+  expect_ok "$rc" "$r" "74 an index drop through a macro is refused" "not available to generated SQL"
+  expect_ok "$rc" "$r" "74 ... and the index is still there" "KEPT|1"
+  r=$(gs_agent "SELECT bt_gs_wcfg()" true "SELECT 'MODEL|' || coalesce(fractal_config_get('http_model'), '') ;"); rc=$?
+  expect_ok "$rc" "$r" "74 a setting change through a macro is refused" "not available to generated SQL"
+  if printf '%s' "$r" | grep -q 'MODEL|bt-hijacked'; then fail "74 the setting was changed"; else pass "74 ... and the setting is unchanged"; fi
+  r=$(gs_agent "SELECT count(*) FROM bt_gs" true "SELECT 'OWN|' || bt_gs_wdrop();"); rc=$?
+  expect_ok "$rc" "$r" "74 the caller can still make the same call afterwards" "OWN|"
+  # the search agent embeds its question as soon as it is planned: only checked, it must not call the model
+  r=$(gs_agent "SELECT * FROM fractal_search_agent('q', 'bt_gs', 'v', 2, 1)" false); rc=$?
+  expect_ok "$rc" "$r" "74 checking a statement that would call the model does not call it" "AGENT|success|"
+  T2S_ENV+=("FRACTALSQL_TEXT_TO_SQL_ALLOWED_STATEMENTS=select_insert_update")
+  r=$(gs_agent "UPDATE bt_gs SET v = v" true); rc=$?
+  expect_ok "$rc" "$r" "74 an UPDATE still runs in select_insert_update mode" "AGENT|executed|"
+  r=$(gs_agent "SELECT fractal_index_create('bt_gs', 'v', '{\"name\":\"bt_gs_two\"}')" true); rc=$?
+  expect_ok "$rc" "$r" "74 the function list applies in select_insert_update mode" "AGENT|validation_failed|"
+  # auto_execute: off refuses a request to run; strict keeps a statement to be run away from the model, also through a macro
+  T2S_ENV=("FRACTALSQL_REASONING_PLUGIN=$(pj mock_reasoning_plugin)" "FRACTALSQL_AUTO_EXECUTE=off")
+  r=$(gs_agent "SELECT count(*) FROM bt_gs" true); rc=$?
+  expect_err "execution is disabled" "$rc" "$r" "74 auto_execute off refuses a request to run"
+  r=$(gs_agent "SELECT count(*) FROM bt_gs" false); rc=$?
+  expect_ok "$rc" "$r" "74 auto_execute off still returns validated SQL" "AGENT|success|"
+  T2S_ENV=("FRACTALSQL_REASONING_PLUGIN=$(pj mock_reasoning_plugin)" "FRACTALSQL_AUTO_EXECUTE=strict")
+  r=$(gs_agent "SELECT fractal_reason('q')" true); rc=$?
+  expect_ok "$rc" "$r" "74 auto_execute strict refuses a statement that calls the model" "not available to generated SQL"
+  r=$(gs_agent "SELECT bt_gs_ask()" true "CREATE OR REPLACE MACRO bt_gs_unused() AS 1;"); rc=$?
+  expect_ok "$rc" "$r" "74 ... also through a macro" "AGENT|validation_failed|"
+  r=$(gs_agent "SELECT count(*) FROM bt_gs" true); rc=$?
+  expect_ok "$rc" "$r" "74 auto_execute strict still runs an ordinary read" "AGENT|executed|"
+  r=$(gs_agent "SELECT fractal_reason('q')" false); rc=$?
+  expect_ok "$rc" "$r" "74 auto_execute strict does not govern a call that is not run" "AGENT|success|"
+  T2S_ENV=("FRACTALSQL_REASONING_PLUGIN=$(pj mock_reasoning_plugin)")
+  r=$(gs_agent "SELECT fractal_reason('q')" true); rc=$?
+  expect_ok "$rc" "$r" "74 auto_execute on (default) runs a statement that calls the model" "AGENT|executed|"
+  sqlq "DROP TABLE bt_gs;" >/dev/null
 }
 
 gate_name() {
@@ -4438,6 +4621,10 @@ gate_name() {
     71) echo "ledger_payloads" ;;
     72) echo "kit_mutation" ;;
     73) echo "scripted_replies" ;;
+    74) echo "generated_sql" ;;
+    75) echo "work_limits" ;;
+    76) echo "work_limits_raise" ;;
+    77) echo "work_limit_record" ;;
     *) echo "" ;;
   esac
 }
@@ -4487,7 +4674,8 @@ main() {
   if [ -n "${LIST_ONLY:-}" ]; then
     local g
     for g in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 \
-             21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66; do
+             21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 \
+             67 68 69 70 71 72 73 74 75 76 77; do
       printf '  %s  %s\n' "$g" "$(gate_name "$g")"
     done
     exit 0
@@ -4544,7 +4732,7 @@ main() {
   else
     to_run=(01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 \
             22 23 24 25 26 27 28 29 30 31 32 34 35 36 37 38 39 40 43 45 46 47 48 49 51 53 54 55 56 59 60 61 62 63 64 65 66 \
-            67 68 69 70 71 72 73)
+            67 68 69 70 71 72 73 74 75 76 77)
     [ "$FAULT" = 1 ] && to_run+=("${FAULT_GATES[@]}")
   fi
 

@@ -612,10 +612,12 @@ static void search_explore_bind(duckdb_bind_info info) {
     if (check_k(pop_size, "population_size", err)) goto fail;
     if (diffusion <= 0 || diffusion > MAX_DIFFUSION) FAIL("fractalsql: diffusion_factor %d out of range [1, %d]", diffusion, MAX_DIFFUSION);
     /* Each factor is in range on its own, but the cost is their product. */
+    const unsigned long long search_work_limit =
+        fsql_limit_in_force(FSQL_LIMIT_SEARCH_WORK, FSQL_SEARCH_MAX_WORK);
     if ((unsigned long long)iterations * (unsigned long long)pop_size *
-        (unsigned long long)diffusion * (unsigned long long)dim > FSQL_SEARCH_MAX_WORK)
+        (unsigned long long)diffusion * (unsigned long long)dim > search_work_limit)
         FAIL("fractalsql: search too large (iterations x population_size x "
-             "diffusion_factor x dim exceeds %llu)", FSQL_SEARCH_MAX_WORK);
+             "diffusion_factor x dim exceeds %llu)", search_work_limit);
     if (scan_corpus(inst, table, col, false, &sc, err)) goto fail;
     if (sc.n_rows == 0) FAIL("fractalsql: %s.%s has no rows", table, col);
     if (sc.dim != dim) FAIL("fractalsql: query dim %d does not match %s.%s's dim %d", dim, table, col, sc.dim);
@@ -819,15 +821,24 @@ static void agent_bind_common(duckdb_bind_info info, bool is_rag) {
     }
     where = filter_to_where(filter, err);
     if (filter && *filter && strcmp(filter, "NULL") != 0 && !where && err[0]) goto fail;
+    if (fsql_generated_flags() & FSQL_GEN_NO_PROVIDER) {      /* only being checked: the columns, no rows, no model call */
+        rs = is_rag ? fsql_rowset_new(4, kRagCols, kRagTys) : fsql_rowset_new(5, kSearchAgentCols, kSearchAgentTys);
+        if (!rs) FAIL("fractalsql: out of memory");
+        fsql_rowset_bind(info, rs);
+        rs = NULL;
+        goto cleanup;
+    }
     if (embed_query(query, &qv, is_rag ? "fractal_rag_agent" : "fractal_search_agent", err)) goto fail;
     int dim = (int)qv.len;
     if (!is_rag) {
         /* Each factor is in range on its own, but the cost is their product.
          * The agent tier runs the same diffusion factor as the plain search. */
+        const unsigned long long search_work_limit =
+            fsql_limit_in_force(FSQL_LIMIT_SEARCH_WORK, FSQL_SEARCH_MAX_WORK);
         if ((unsigned long long)iterations * (unsigned long long)pop_size *
-            (unsigned long long)FSQL_SFS_DEFAULT_DIFFUSION * (unsigned long long)dim > FSQL_SEARCH_MAX_WORK)
+            (unsigned long long)FSQL_SFS_DEFAULT_DIFFUSION * (unsigned long long)dim > search_work_limit)
             FAIL("fractalsql: search too large (iterations x population_size x "
-                 "diffusion_factor x dim exceeds %llu)", FSQL_SEARCH_MAX_WORK);
+                 "diffusion_factor x dim exceeds %llu)", search_work_limit);
     }
     if (index_rowids(inst, table, col, &qv, (int)pop_size, where, &sc)) {
         used_index = true;
@@ -1415,8 +1426,8 @@ static void chunk_text_fn(duckdb_function_info info, duckdb_data_chunk in, duckd
 static const fsql_scalar_def kAgentDefs[] = {
     { "fractal_chunk_text", 3, { V, I32, I32 },    V, chunk_text_fn, NULL, 0 },
     { "fractal_chunk_text", 4, { V, I32, I32, V }, V, chunk_text_fn, NULL, 0 },
-    { "fractal_reason", 1, { V },    V, reason_fn, NULL, 0 },
-    { "fractal_reason", 2, { V, V }, V, reason_fn, NULL, 0 },
+    { "fractal_reason", 1, { V },    V, reason_fn, NULL, FSQL_FN_MODEL },
+    { "fractal_reason", 2, { V, V }, V, reason_fn, NULL, FSQL_FN_MODEL },
     { "fractal_sfs_converge_debug", 4, { LD, I32, I32, I32 }, V, search_debug_fn, NULL, 0 },
     { "fractal_agent_detect_loop", 3, { V, LD, I32 },                 FSQL_T_STRUCT_LOOP, detect_loop_fn, NULL, 0 },
     { "fractal_agent_detect_loop", 4, { V, LD, I32, I32 },            FSQL_T_STRUCT_LOOP, detect_loop_fn, NULL, 0 },

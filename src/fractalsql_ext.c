@@ -14,7 +14,7 @@
  *
  * Registered here (smoke + search surface):
  *   fractal_edition() -> VARCHAR        "Community"
- *   fractal_version() -> VARCHAR        "2.0.2"
+ *   fractal_version() -> VARCHAR        "2.0.3"
  *   fractal_sfs_converge(query [, iterations [, population_size [, diffusion]]])
  *                                          -> DOUBLE[]  (the best point)
  *   fractal_sfs_converge(vec, query)        -> DOUBLE    (cosine distance to it)
@@ -43,6 +43,7 @@
  */
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +51,74 @@
 #define DUCKDB_EXTENSION_NAME fractalsql
 #include "fsql_duckdb_internal.h"
 #include "fsql_precision.h"
+/* The work limits, if the host sets them. The engine holds them process-wide and reads them
+   without a lock, so they are set once, when this library is loaded, and every client of the
+   process shares the result. A value the engine refuses (not a number, or past the ceiling)
+   leaves the default in place; 0 restores the default. */
+#if defined(_WIN32)
+/* MSVC's init_seg pragma is ignored by the C compiler (warning C4157), so the
+   Windows build runs this from DllMain below -- the same once-per-load point
+   the ELF constructor gives on the other platforms. */
+static void fsql_apply_work_limits(void)
+#else
+__attribute__((constructor)) static void fsql_apply_work_limits(void)
+#endif
+{
+    static const struct { const char *env; fsql_limit_t which; } limits[] = {
+        { "FRACTALSQL_SEARCH_WORK_LIMIT", FSQL_LIMIT_SEARCH_WORK },
+        { "FRACTALSQL_SUBSET_WORK_LIMIT", FSQL_LIMIT_SUBSET_WORK },
+        { "FRACTALSQL_PERIODOGRAM_SAMPLES_LIMIT", FSQL_LIMIT_PERIODOGRAM_SAMPLES },
+        { "FRACTALSQL_FINGERPRINT_WORK_LIMIT", FSQL_LIMIT_FINGERPRINT_WORK },
+        { "FRACTALSQL_GEOMETRY_WORK_LIMIT", FSQL_LIMIT_GEOMETRY_WORK },
+    };
+    size_t i;
+    for (i = 0; i < sizeof limits / sizeof limits[0]; i++) {
+        const char *v = getenv(limits[i].env);
+        char *end = NULL;
+        unsigned long long n;
+        if (v == NULL || *v == '\0') continue;
+        n = strtoull(v, &end, 10);
+        if (end == v || *end != '\0' || fsql_limit_set(limits[i].which, (uint64_t)n) != FSQL_OK) {
+            fprintf(stderr, "fractalsql: %s is not a value the engine accepts; the default limit stands\n",
+                    limits[i].env);
+        }
+    }
+
+    /* What is in force, so the host's log records it: the extension runs inside the
+       database process, which keeps no ledger of its own. */
+    {
+        static const struct { const char *name; fsql_limit_t which; } in_force[] = {
+            { "search work", FSQL_LIMIT_SEARCH_WORK },
+            { "subset work", FSQL_LIMIT_SUBSET_WORK },
+            { "periodogram samples", FSQL_LIMIT_PERIODOGRAM_SAMPLES },
+            { "fingerprint work", FSQL_LIMIT_FINGERPRINT_WORK },
+            { "geometry work", FSQL_LIMIT_GEOMETRY_WORK },
+        };
+        size_t i;
+        fprintf(stderr, "fractalsql: work limits in force:");
+        for (i = 0; i < sizeof in_force / sizeof in_force[0]; i++) {
+            uint64_t v = 0;
+            if (fsql_limit_get(in_force[i].which, &v, NULL, NULL) == FSQL_OK) {
+                fprintf(stderr, " %s %llu", in_force[i].name, (unsigned long long)v);
+            }
+        }
+        fprintf(stderr, "\n");
+    }
+}
+
+#ifdef _WIN32
+/* The load-time hook the Windows build uses in place of the ELF constructor.
+   The work limits are process-wide and read without a lock, so they are set
+   once, here, when the extension is loaded. */
+BOOL WINAPI DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved) {
+    (void)hModule;
+    (void)lpReserved;
+    if (fdwReason == DLL_PROCESS_ATTACH) {
+        fsql_apply_work_limits();
+    }
+    return TRUE;
+}
+#endif
 
 #ifdef FSQL_BAND_L
 #  include "fsql_band_l.h"   /* normally force-included; harmless twice */
@@ -276,11 +345,13 @@ static void search_best_exec(duckdb_function_info info, duckdb_data_chunk in, du
         char eb[512];
         /* Each factor is in range on its own, but the cost is their product:
          * the same work bound the other engines apply. */
+        const unsigned long long search_work_limit =
+            fsql_limit_in_force(FSQL_LIMIT_SEARCH_WORK, FSQL_SEARCH_MAX_WORK);
         if ((unsigned long long)iters * (unsigned long long)pop *
-            (unsigned long long)diff * (unsigned long long)qn > FSQL_SEARCH_MAX_WORK) {
+            (unsigned long long)diff * (unsigned long long)qn > search_work_limit) {
             fsql_list_out_close(&w); free(best);
             fsql_fn_error(info, "fractalsql: search too large (iterations x population_size x "
-                                "diffusion_factor x dim exceeds %llu)", FSQL_SEARCH_MAX_WORK);
+                                "diffusion_factor x dim exceeds %llu)", search_work_limit);
             return;
         }
         if (run_sfs(t, q, qn, iters, pop, diff, best, eb, sizeof eb) != 0) {

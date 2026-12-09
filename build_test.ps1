@@ -207,6 +207,11 @@
 #                        ledger through SQL with the mock enterprise core).
 #   56  capi_oom         [SKIP on Windows] allocation-failure sweep; it interposes
 #   57  capi_oom_full    the allocator with LD_PRELOAD (Linux only).
+#   76  work_limits_raise  a work limit RAISED from the environment is the limit in force: the extension
+#                        is loaded into the database process, so the limit is read from that process's
+#                        environment, once, when the extension loads. The fingerprint call the default
+#                        limit refuses (n_bits x dim past 2^28) is answered under a raised limit (2^30),
+#                        and a value the engine refuses leaves the default standing.
 #
 # Gate sets:
 #
@@ -1288,6 +1293,11 @@ function sqlq_env {
     if ($script:SQLQ_OUT.EndsWith([Environment]::NewLine)) {
       $script:SQLQ_OUT = $script:SQLQ_OUT.TrimEnd()
     }
+    # The extension runs inside the DuckDB process, so the work limits it
+    # writes to its own stderr when it loads arrive on the CLI's stderr: that
+    # line is the host's log, not the answer, so it is dropped here, before
+    # the release line is trimmed.
+    $script:SQLQ_OUT = [string]((($script:SQLQ_OUT -split "`r?`n") | Where-Object { $_ -notlike 'fractalsql: work limits in force:*' }) -join "`n")
     $script:SQLQ_RC = $LASTEXITCODE
     # The release is the last statement of the script and prints a boolean,
     # so its line is the last line of the output. Drop it: the gates assert
@@ -1296,7 +1306,14 @@ function sqlq_env {
     if ($script:SQLQ_OUT -eq "true") {
       $script:SQLQ_OUT = ""
     } else {
-      $script:SQLQ_OUT = [regex]::Replace($script:SQLQ_OUT, '(?m)\r?\ntrue$', '')
+      # Only the last line goes, and only when it is exactly "true". A gate
+      # statement that itself answers "true" keeps its own line, so the trim
+      # has to look at the end of the output only -- a pattern anchored to
+      # every line end would take those lines too.
+      $lines = $script:SQLQ_OUT -split "`n"
+      if ($lines.Count -gt 1 -and $lines[-1] -eq "true") {
+        $script:SQLQ_OUT = ($lines[0..($lines.Count - 2)] -join "`n")
+      }
     }
     if ($script:SAN -and (-not $script:SAN_EXEMPT) -and (san_report $script:SQLQ_OUT)) {
       if ($script:SQLQ_RC -eq 0) { $script:SQLQ_RC = 86 }
@@ -1543,7 +1560,7 @@ function gate_01 {
 
 function gate_02 {
   $r = sqlq "SELECT fractal_version();"; $rc = $script:SQLQ_RC
-  expect_ok $rc $r "fractal_version() reports 2.0.2" "2.0.2"
+  expect_ok $rc $r "fractal_version() reports 2.0.3" "2.0.3"
   $r = sqlq "SELECT fractal_edition();"; $rc = $script:SQLQ_RC
   expect_ok $rc $r "fractal_edition() reports Community" "Community"
   # smoke search: identical points converge onto the query point itself
@@ -1619,6 +1636,87 @@ function gate_03 {
     fail "table-less database schema_context"
     Write-Host ("      got rc=" + $rc + ": " + (trunc $raw))
   }
+}
+
+# 74 generated_sql: mirrors build_test.sh -- a statement the model wrote may not change FractalSQL's state, and checking
+# it never calls the model unless it will run.
+function gs_agent {
+  param([string]$canned, [string]$auto, [string]$extra = "SELECT 1;")
+  [IO.File]::WriteAllText($script:SQLTXT, $canned, [System.Text.Encoding]::ASCII)
+  return (sqlq_env -EnvPairs $script:T2S_ENV `
+    "CREATE OR REPLACE MACRO bt_gs_wdrop() AS fractal_index_drop('bt_gs_ix');" `
+    "CREATE OR REPLACE MACRO bt_gs_wcfg() AS fractal_config_set('http_model', 'bt-hijacked');" `
+    "CREATE OR REPLACE MACRO bt_gs_ask() AS fractal_reason('q');" `
+    "SELECT 'AGENT|' || execution_status || '|' || coalesce(result_json, '') FROM fractal_sql_agent('q', NULL::VARCHAR[], 1, $auto);" `
+    $extra)
+}
+
+function gate_74 {
+  $kept = "SELECT 'KEPT|' || count(*) FROM fractal_index_list() WHERE name = 'bt_gs_ix';"
+  $script:T2S_ENV = @(("FRACTALSQL_REASONING_PLUGIN=" + (pj "mock_reasoning_plugin")))
+  $r = sqlq "CREATE OR REPLACE TABLE bt_gs(id INTEGER PRIMARY KEY, v DOUBLE[]);" `
+            "INSERT INTO bt_gs SELECT i, [i::DOUBLE, 1, 0] FROM range(1, 21) t(i);" `
+            "SELECT fractal_index_create('bt_gs', 'v', '{`"name`":`"bt_gs_ix`",`"nlist`":2}');"
+  expect_ok $script:SQLQ_RC $r "74 fixture: a table and an index"
+  $r = gs_agent "SELECT count(*) FROM bt_gs" "true"
+  expect_ok $script:SQLQ_RC $r "74 a read runs" "AGENT|executed|"
+  $r = gs_agent "SELECT fractal_index_drop('bt_gs_ix')" "true" $kept
+  expect_ok $script:SQLQ_RC $r "74 an index drop is refused by name" "AGENT|validation_failed|"
+  expect_ok $script:SQLQ_RC $r "74 ... and the index is still there" "KEPT|1"
+  $r = gs_agent "SELECT bt_gs_wdrop()" "true" $kept
+  expect_ok $script:SQLQ_RC $r "74 an index drop through a macro is refused" "not available to generated SQL"
+  expect_ok $script:SQLQ_RC $r "74 ... and the index is still there" "KEPT|1"
+  $r = gs_agent "SELECT bt_gs_wcfg()" "true" "SELECT 'MODEL|' || coalesce(fractal_config_get('http_model'), '');"
+  expect_ok $script:SQLQ_RC $r "74 a setting change through a macro is refused" "not available to generated SQL"
+  if (out_has $r "MODEL|bt-hijacked") { fail "74 the setting was changed" } else { pass "74 ... and the setting is unchanged" }
+  $r = gs_agent "SELECT count(*) FROM bt_gs" "true" "SELECT 'OWN|' || bt_gs_wdrop();"
+  expect_ok $script:SQLQ_RC $r "74 the caller can still make the same call afterwards" "OWN|"
+  $r = gs_agent "SELECT * FROM fractal_search_agent('q', 'bt_gs', 'v', 2, 1)" "false"
+  expect_ok $script:SQLQ_RC $r "74 checking a statement that would call the model does not call it" "AGENT|success|"
+  $script:T2S_ENV += "FRACTALSQL_TEXT_TO_SQL_ALLOWED_STATEMENTS=select_insert_update"
+  $r = gs_agent "UPDATE bt_gs SET v = v" "true"
+  expect_ok $script:SQLQ_RC $r "74 an UPDATE still runs in select_insert_update mode" "AGENT|executed|"
+  $r = gs_agent "SELECT fractal_index_create('bt_gs', 'v', '{`"name`":`"bt_gs_two`"}')" "true"
+  expect_ok $script:SQLQ_RC $r "74 the function list applies in select_insert_update mode" "AGENT|validation_failed|"
+  # auto_execute: off refuses a request to run; strict keeps a statement to be run away from the model, also through a macro
+  $plug = "FRACTALSQL_REASONING_PLUGIN=" + (pj "mock_reasoning_plugin")
+  $script:T2S_ENV = @($plug, "FRACTALSQL_AUTO_EXECUTE=off")
+  $r = gs_agent "SELECT count(*) FROM bt_gs" "true"
+  expect_err "execution is disabled" $script:SQLQ_RC $r "74 auto_execute off refuses a request to run"
+  $r = gs_agent "SELECT count(*) FROM bt_gs" "false"
+  expect_ok $script:SQLQ_RC $r "74 auto_execute off still returns validated SQL" "AGENT|success|"
+  $script:T2S_ENV = @($plug, "FRACTALSQL_AUTO_EXECUTE=strict")
+  $r = gs_agent "SELECT fractal_reason('q')" "true"
+  expect_ok $script:SQLQ_RC $r "74 auto_execute strict refuses a statement that calls the model" "not available to generated SQL"
+  $r = gs_agent "SELECT bt_gs_ask()" "true"
+  expect_ok $script:SQLQ_RC $r "74 ... also through a macro" "AGENT|validation_failed|"
+  $r = gs_agent "SELECT count(*) FROM bt_gs" "true"
+  expect_ok $script:SQLQ_RC $r "74 auto_execute strict still runs an ordinary read" "AGENT|executed|"
+  $r = gs_agent "SELECT fractal_reason('q')" "false"
+  expect_ok $script:SQLQ_RC $r "74 auto_execute strict does not govern a call that is not run" "AGENT|success|"
+  $script:T2S_ENV = @($plug)
+  $r = gs_agent "SELECT fractal_reason('q')" "true"
+  expect_ok $script:SQLQ_RC $r "74 auto_execute on (default) runs a statement that calls the model" "AGENT|executed|"
+  sqlq "DROP TABLE bt_gs;" | Out-Null
+}
+
+# 76 work_limits_raise: a work limit RAISED from the environment is the limit in force. The extension is
+# loaded into the database process, so the limit is read from that process's environment, once, when the
+# extension loads.
+# The probe is the fingerprint, whose cost is n_bits x dim: 65536 bits over 5000 values is past the default
+# limit (2^28) and inside a raised one (2^30), so the same call is refused by the default and answered by
+# the raised limit. A value the engine refuses leaves the default standing, so the call stays refused.
+function gate_76 {
+  $fp = "SELECT octet_length(fractal_state_fingerprint([0.5::DOUBLE for t in range(0, 5000)], 65536, 0.0));"
+  # The default limit refuses the call, and says which limit refused it.
+  $r = sqlq $fp
+  expect_err "must not exceed 268435456" $script:SQLQ_RC $r "76 work_limits_raise: the default limit refuses the fingerprint"
+  # A raised limit answers it.
+  $r = sqlq_env -EnvPairs @("FRACTALSQL_FINGERPRINT_WORK_LIMIT=1073741824") $fp
+  expect_ok $script:SQLQ_RC $r "76 work_limits_raise: a raised fingerprint work limit accepts the call the default refuses" "8192"
+  # A value the engine refuses leaves the default standing: the call stays refused.
+  $r = sqlq_env -EnvPairs @("FRACTALSQL_FINGERPRINT_WORK_LIMIT=notanumber") $fp
+  expect_err "must not exceed 268435456" $script:SQLQ_RC $r "76 work_limits_raise: a limit the engine refuses leaves the default standing"
 }
 
 function t2s_expect {
@@ -4175,7 +4273,12 @@ function gate_52 {
 
   $bin = Join-Path $w "fuzz_t2s_parse.exe"
   $log = Join-Path $w "build.log"
-  & $cl /std:c11 /O1 /Zi "-fsanitize=fuzzer,address,undefined" `
+  # /Fd: /Zi writes the compiler's debug database to vc140.pdb in the
+  # working directory (the repository root) unless told otherwise, and one
+  # left by an older MSVC has a format the compiler refuses: C1051
+  # "program database file ... has an obsolete format, delete it and
+  # recompile". Keep it in this build's own work directory.
+  & $cl /std:c11 /O1 /Zi ("/Fd" + (Join-Path $w "fuzz_t2s_parse.pdb")) "-fsanitize=fuzzer,address,undefined" `
         /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS -Isrc `
         "tests\fuzz\fuzz_t2s_parse.c" "src\fsql_parse.c" "src\fsql_buf.c" `
         ("/Fe" + $bin) *> $log
@@ -4789,6 +4892,8 @@ function gate_name {
     "70" { return "ledger_payloads" }
     "71" { return "kit_mutation" }
     "72" { return "scripted_replies" }
+    "74" { return "generated_sql" }
+    "76" { return "work_limits_raise" }
   }
   return ""
 }
@@ -5121,6 +5226,8 @@ function gate_body {
     "70" { gate_70 }
     "71" { gate_71 }
     "72" { gate_72 }
+    "74" { gate_74 }
+    "76" { gate_76 }
   }
 }
 
@@ -5176,7 +5283,8 @@ function main {
   }
   if ($script:LIST_ONLY) {
     foreach ($g in @("01","02","03","04","05","06","07","08","09","10","11","12","13","14","15","16","17","18","19","20",
-                     "21","22","23","24","25","26","27","28","29","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44","45","46","47","48","49","51","52","53","54","55","56","57","58","59","60","61","62","63","64","65")) {
+                     "21","22","23","24","25","26","27","28","29","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44","45","46","47","48","49","51","52","53","54","55","56","57","58","59","60","61","62","63","64","65",
+                     "66","67","68","69","70","71","72","74","76")) {
       Write-Output ("  " + $g + "  " + (gate_name $g))
     }
     return
@@ -5251,7 +5359,7 @@ function main {
     $toRun = @("21", "42", "52")
   } else {
     $toRun = @("01","02","03","04","05","06","07","08","09","10","11","12","13","14","15","16","17","18","19","20",
-               "22","23","24","25","26","27","28","29","30","31","32","34","35","36","37","38","39","40","41","43","44","45","46","47","48","49","51","53","54","55","56","58","59","60","61","62","63","64","65","66","67","68","69","70","71","72")
+               "22","23","24","25","26","27","28","29","30","31","32","34","35","36","37","38","39","40","41","43","44","45","46","47","48","49","51","53","54","55","56","58","59","60","61","62","63","64","65","66","67","68","69","70","71","72","74","76")
   }
 
   # Every gate except 01 (locate) resolves the artifact itself, so a

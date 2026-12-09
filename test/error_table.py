@@ -12,7 +12,7 @@ mock enterprise core), so one call cannot disturb another. The edge-input matrix
 argument and asserts only that nothing crashes; this table pins the specific message or value for the rules that are documented.
 
 Env: CAPI_DIST / EDGE_LINE as in edge_inputs.py. Exit status is nonzero when any row fails."""
-import os, re, sys
+import os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I drops the script dir
 from harness_common import signature_policy, PLUGINS, CLEAN_ENV, MOCK_FILES, latest_cli, band_file, run_cli, timeout_for
@@ -280,8 +280,16 @@ def run(i):
                 "FSQL_REASONING_HTTP_EMBED_MODEL": "mock-embed", "FSQL_MOCK_EMBED_DIM": "768"})
     script = "LOAD '%s';\n%s\nSELECT '@@START';\n%s\nSELECT '@@END';\nSELECT fractal_release();\n" % (EXT, PRELUDE, sql if sql.endswith(";") else sql + ";")
     # the outcome of the statement under test is what lies between the markers on stdout (and anything on stderr)
-    p = run_cli([CLI, "-unsigned", "-csv", "-noheader", "-bail"], input=script, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout_for(120))
-    return i, p
+    # A row that overruns its budget is run once more (a stalled host stops a healthy statement too). One that overruns
+    # twice is reported as that row's failure, so the rest of the table is still checked.
+    for attempt in (1, 2):
+        try:
+            return i, run_cli([CLI, "-unsigned", "-csv", "-noheader", "-bail"], input=script, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", env=env, timeout=timeout_for(120))
+        except subprocess.TimeoutExpired:
+            if attempt == 1:
+                print("  note: no answer within %ds, running the row again: %s" % (timeout_for(120), sql[:110]), flush=True)
+    return i, subprocess.CompletedProcess([], "timeout", "", "no answer within %ds, twice" % timeout_for(120))
 
 
 def main():

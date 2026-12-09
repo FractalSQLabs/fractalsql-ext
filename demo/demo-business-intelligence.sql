@@ -95,6 +95,7 @@ COMMENT ON TABLE bi_orders IS 'Order history; total_cents is order value in cent
 -- in [-0.8, 0.8] -- comfortably inside the [-1,1] box with margin for
 -- per-customer noise. -1 recency = very recent/good; +1 frequency/
 -- monetary = high/good (recency is inverted: -1 is the "good" end).
+DROP TABLE IF EXISTS bi_archetypes;
 CREATE TEMP TABLE bi_archetypes (segment text PRIMARY KEY, r double, f double, m double, n_customers int);
 INSERT INTO bi_archetypes (segment, r, f, m, n_customers) VALUES
     ('Champions',        -0.7,  0.7,  0.7, 14),
@@ -246,6 +247,7 @@ SELECT sql_text AS trend_sql FROM bi_gen;
 -- statement drops and re-creates it. The .mode/.headers toggles put a
 -- bare SQL line in the spool file -- DuckDB CLI's default box
 -- rendering is display-only, not re-readable.
+DROP TABLE IF EXISTS bi_trend_result;
 CREATE TEMP TABLE bi_trend_result (month timestamptz, total_revenue numeric);
 
 .mode list

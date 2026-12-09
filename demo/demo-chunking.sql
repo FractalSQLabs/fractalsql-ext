@@ -18,6 +18,11 @@ SELECT c->>'$.no' AS no, c->>'$.text' AS chunk
 
 .print
 .print === 2. A chunk table, then the vectorizer ===
+-- A vectorizer and an index can outlive their tables, so remove any left by an earlier run.
+SELECT fractal_vectorizer_drop(id) AS vectorizer_removed
+  FROM fractal_vectorizer_status() WHERE source_table = 'chunk_demo_docs_chunks';
+SELECT fractal_index_drop(name) AS index_removed
+  FROM fractal_index_list() WHERE name = 'chunk_demo_docs_chunks_embedding';
 DROP TABLE IF EXISTS chunk_demo_docs_chunks;
 DROP TABLE IF EXISTS chunk_demo_docs;
 CREATE TABLE chunk_demo_docs (id BIGINT PRIMARY KEY, title VARCHAR, body VARCHAR);

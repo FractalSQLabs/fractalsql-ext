@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
+#  include <unistd.h>
+#endif
 
 #include <limits.h>
 #include "fsql_duck.h"
@@ -98,6 +101,29 @@ static duckdb_logical_type make_type(fsql_ty t) {
     return NULL;
 }
 
+static FSQL_TLS unsigned t_generated;       /* FSQL_GEN_* of the statement this thread is checking or running */
+
+unsigned fsql_generated_swap(unsigned flags) { unsigned was = t_generated; t_generated = flags; return was; }
+unsigned fsql_generated_flags(void) { return t_generated; }
+
+#define FSQL_STATE_REFUSAL "fractalsql: a function that changes state is not available to generated SQL"
+
+/* The binds of a state-changing function: DuckDB binds a statement on the thread that submitted it, so a
+ * marked statement (also through a macro or a view) is refused here, before anything runs. */
+static void bind_state(duckdb_bind_info info) {
+    if (t_generated) duckdb_scalar_function_bind_set_error(info, FSQL_STATE_REFUSAL);
+}
+static void bind_state_conn(duckdb_bind_info info) {
+    if (t_generated) duckdb_scalar_function_bind_set_error(info, FSQL_STATE_REFUSAL);
+    else fsql_bind_capture_conn(info);
+}
+
+/* The bind of a function that calls the model. Under auto_execute = strict a statement to be run may not reach it. */
+static void bind_model(duckdb_bind_info info) {
+    if (t_generated & FSQL_GEN_NO_MODEL)
+        duckdb_scalar_function_bind_set_error(info, "fractalsql: the model is not available to generated SQL (auto_execute is 'strict')");
+}
+
 static duckdb_scalar_function build_one(const fsql_scalar_def *d) {
     duckdb_scalar_function f = duckdb_create_scalar_function();
     duckdb_scalar_function_set_name(f, d->name);
@@ -112,7 +138,11 @@ static duckdb_scalar_function build_one(const fsql_scalar_def *d) {
     if (!r) { duckdb_destroy_scalar_function(&f); return NULL; }      /* out of memory building the return type */
     duckdb_scalar_function_set_return_type(f, r);
     duckdb_destroy_logical_type(&r);
-    if (d->bind) duckdb_scalar_function_set_bind(f, d->bind);
+    if (d->flags & FSQL_FN_STATE)      /* the only custom bind a state-changing function uses is the connection capture */
+        duckdb_scalar_function_set_bind(f, d->bind == fsql_bind_capture_conn ? bind_state_conn : bind_state);
+    else if (d->flags & FSQL_FN_MODEL)
+        duckdb_scalar_function_set_bind(f, bind_model);
+    else if (d->bind) duckdb_scalar_function_set_bind(f, d->bind);
     if (d->flags & FSQL_FN_VOLATILE) duckdb_scalar_function_set_volatile(f);
     if (d->flags & FSQL_FN_SPECIAL_NULL) duckdb_scalar_function_set_special_handling(f);
     duckdb_scalar_function_set_function(f, d->fn);
@@ -372,9 +402,10 @@ struct fsql_instance {
     /* the host-departure monitor (see "host departure" below) */
     fsql_mu_t         mon_mu;
     fsql_cv_t         mon_cv;
-    fsql_thread_t     mon_thread;
-    int               mon_state;                   /* MON_NONE / MON_RUNNING / MON_JOINING / MON_DETACHED */
+    int               mon_state;                   /* MON_NONE / MON_RUNNING / MON_STOPPING / MON_STOPPED */
     bool              mon_stop;
+    bool              mon_stopped;                 /* the monitor thread is done */
+    uint32_t          mon_rand;                    /* the drift of the sampling instants */
     int               mon_mode;                    /* HOST_CLOSE_* */
     unsigned          mon_poll_ms, mon_grace_ms, mon_hold_ms;   /* hold: test knob, widens the freeze window */
     /* the per-connection state registry */
@@ -525,7 +556,7 @@ int fsql_instance_release(fsql_instance *inst, char *err, size_t err_cap) {
      * The release writes nothing: it closes the nested-query pool, and the engine's own shutdown checkpoint runs
      * when the host closes the database. */
     if (t_pool_depth > 0) { snprintf(err, err_cap, "fractalsql: fractal_release() cannot be called from inside a nested query"); return -1; }
-    monitor_stop(inst);          /* joins the host-departure monitor: it can no longer race this release */
+    monitor_stop(inst);          /* stops the host-departure monitor: it can no longer race this release */
     fsql_mu_lock(&inst->pool_mu);
     if (inst->pool_state != FSQL_POOL_ON) { fsql_mu_unlock(&inst->pool_mu); return 0; }      /* off, or already released */
     inst->pool_n = 0;                                   /* no new nested query can start */
@@ -571,13 +602,15 @@ int fsql_instance_release(fsql_instance *inst, char *err, size_t err_cap) {
  * What counts as a client: a connection in the count; a nested query in flight or run since the last poll; any
  * movement of the transaction counter beyond the monitor's own steps (a client that ran a statement touching a
  * table between two polls). A client that connects, does nothing the counter sees and leaves within one poll interval
- * is caught only by sampling, which is why polling speeds up while the grace period runs.
+ * is caught only by sampling, which is why polling speeds up while the grace period runs. The sampling instants
+ * drift, so that a client whose own cycle matches the poll interval is still seen.
  * It fails safe: if the count or the counter cannot be read the monitor stops and never acts.
  *
  *   FRACTALSQL_HOST_CLOSE=release|checkpoint|off   FRACTALSQL_HOST_CLOSE_GRACE_MS (1000)
  *   FRACTALSQL_HOST_CLOSE_POLL_MS (50)             all read once, at LOAD. */
 #define FSQL_MON_FAST_POLL_MS 2                          /* poll interval while a grace period is running */
-enum { MON_NONE = 0, MON_RUNNING, MON_JOINING, MON_DETACHED };
+#define FSQL_MON_JITTER_MS 3                             /* the drift of the sampling instants, in whole ms */
+enum { MON_NONE = 0, MON_RUNNING, MON_STOPPING, MON_STOPPED };
 enum { HOST_CLOSE_RELEASE = 0, HOST_CLOSE_CHECKPOINT, HOST_CLOSE_OFF };
 
 static unsigned env_ms(const char *name, unsigned def, unsigned lo, unsigned hi) {
@@ -678,6 +711,36 @@ static bool mon_calibrate(fsql_instance *inst, int idx, mon_track *t, uint64_t s
     return t->step != LLONG_MAX && t->step > 0;
 }
 
+/* The sampling instants drift. A fixed poll interval can end up commensurate with a client's own cycle (one that
+ * connects and disconnects every 1.2 ms, say): every sample then lands in the same gap between the client's
+ * connections, and a client that is there all the time stays invisible for the whole grace period. The drift makes
+ * the samples walk over the client's cycle instead of standing still. */
+static uint32_t mon_rand_next(fsql_instance *inst) {
+    uint32_t x = inst->mon_rand;                    /* xorshift: it only has to not repeat itself */
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    inst->mon_rand = x;
+    return x;
+}
+static unsigned mon_jitter_ms(fsql_instance *inst) { return mon_rand_next(inst) % (FSQL_MON_JITTER_MS + 1); }
+static unsigned mon_jitter_us(fsql_instance *inst) {
+#ifdef _WIN32
+    (void)inst;                                      /* the clock there is only good to a millisecond */
+    return 0;
+#else
+    return mon_rand_next(inst) % 1000u;
+#endif
+}
+
+static void mon_pause_us(unsigned us) {
+    if (!us) return;
+#ifdef _WIN32
+    Sleep((us + 999) / 1000);
+#else
+    struct timespec ts = { (time_t)(us / 1000000u), (long)(us % 1000000u) * 1000L };
+    nanosleep(&ts, NULL);
+#endif
+}
+
 /* Two-phase release; `held` is the monitor's own connection. True when the pool was released (and every
  * connection, `held` included, disconnected). */
 static bool mon_depart(fsql_instance *inst, int held, mon_track *trk) {
@@ -724,22 +787,63 @@ static bool mon_depart(fsql_instance *inst, int held, mon_track *trk) {
     return false;
 }
 
+/* A host can reach exit() with the database still open (the CLI does when -bail stops a script), and exit() destroys the
+ * host's static objects under a monitor query that is reading them. So an exit handler, which runs before the
+ * destructors of everything that existed when it was registered, keeps the monitor out of the engine from then on
+ * and waits for the step it is in. Not on Windows: a DLL's exit handlers run after the other threads are gone. */
+#ifndef _WIN32
+#define FSQL_EXIT_WAIT_MS 5000          /* never hang the host's exit on a query that does not return */
+static int g_exiting;                   /* both accessed only through the __atomic builtins */
+static int g_in_engine;                 /* monitors between mon_enter() and mon_leave() */
+static int g_exit_pid;
+static int g_guarded;                   /* one registration per process */
+
+static void monitor_at_exit(void) {
+    if ((int)getpid() != __atomic_load_n(&g_exit_pid, __ATOMIC_SEQ_CST)) return;   /* a forked child has no monitor thread */
+    __atomic_store_n(&g_exiting, 1, __ATOMIC_SEQ_CST);
+    const struct timespec tick = { 0, 1000000 };
+    for (int i = 0; i < FSQL_EXIT_WAIT_MS && __atomic_load_n(&g_in_engine, __ATOMIC_SEQ_CST) > 0; i++) nanosleep(&tick, NULL);
+}
+static void monitor_guard_exit(void) {
+    __atomic_store_n(&g_exit_pid, (int)getpid(), __ATOMIC_SEQ_CST);
+    if (!__atomic_exchange_n(&g_guarded, 1, __ATOMIC_SEQ_CST)) (void)atexit(monitor_at_exit);
+}
+static bool mon_enter(void) {
+    __atomic_add_fetch(&g_in_engine, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&g_exiting, __ATOMIC_SEQ_CST)) return true;
+    __atomic_sub_fetch(&g_in_engine, 1, __ATOMIC_SEQ_CST);
+    return false;
+}
+static void mon_leave(void) { __atomic_sub_fetch(&g_in_engine, 1, __ATOMIC_SEQ_CST); }
+#else
+static void monitor_guard_exit(void) {}
+static bool mon_enter(void) { return true; }
+static void mon_leave(void) {}
+#endif
+
 static void *monitor_main(void *arg) {
     fsql_instance *inst = (fsql_instance *)arg;
     long long quiet_since = -1;
     bool checkpointed = false;
     mon_track trk = { -1, LLONG_MAX, 0 };
+    bool in_engine = false;
+    bool exiting = false;
     for (;;) {
+        if (in_engine) { mon_leave(); in_engine = false; }
         fsql_mu_lock(&inst->mon_mu);
         /* While the pool looks idle (a grace period is running) look much more often: a connection that lives for a
          * millisecond and comes back every few is only seen if a sample lands inside it, and the connection count is
          * the one signal that shows a client that did nothing else. The cost is one tiny query every 2 ms, and only
          * for as long as the grace period lasts. */
-        unsigned wait_ms = (quiet_since >= 0 && inst->mon_poll_ms > FSQL_MON_FAST_POLL_MS) ? FSQL_MON_FAST_POLL_MS : inst->mon_poll_ms;
+        unsigned base_ms = (quiet_since >= 0 && inst->mon_poll_ms > FSQL_MON_FAST_POLL_MS) ? FSQL_MON_FAST_POLL_MS : inst->mon_poll_ms;
+        unsigned wait_ms = base_ms + mon_jitter_ms(inst);
         if (!inst->mon_stop) fsql_cv_wait_ms(&inst->mon_cv, &inst->mon_mu, wait_ms);
         bool stop = inst->mon_stop;
         fsql_mu_unlock(&inst->mon_mu);
         if (stop) break;
+        mon_pause_us(mon_jitter_us(inst));              /* the sampling instants drift (see mon_jitter_us) */
+        if (!mon_enter()) { exiting = true; break; }    /* the process is exiting: leave everything as it is */
+        in_engine = true;
 
         int why;
         uint64_t seq = 0;
@@ -773,23 +877,35 @@ static void *monitor_main(void *arg) {
         }
         mon_put(inst, idx);
     }
+    if (in_engine) mon_leave();
     fsql_mu_lock(&inst->mon_mu);
-    if (inst->mon_state == MON_RUNNING) {               /* nobody will join us */
-        inst->mon_state = MON_DETACHED;
-        fsql_mu_unlock(&inst->mon_mu);
-        fsql_thread_detach_self(inst->mon_thread);
-        inst_unref(inst);                               /* may free the instance: the last use of it */
-    } else {
-        fsql_mu_unlock(&inst->mon_mu);                  /* MON_JOINING: the joiner reads the instance afterwards and drops our claim */
-    }
+    bool stopping = (inst->mon_state == MON_STOPPING);  /* monitor_stop() is waiting for us: it drops our claim */
+    inst->mon_stopped = true;
+    inst->mon_state = MON_STOPPED;
+    fsql_cv_broadcast(&inst->mon_cv);
+    fsql_mu_unlock(&inst->mon_mu);
+    if (!stopping && !exiting) inst_unref(inst);        /* nobody is waiting: drop our claim, the last use of it */
     return NULL;
 }
 
 static void monitor_start(fsql_instance *inst) {
     if (inst->mon_mode == HOST_CLOSE_OFF) return;
+    /* The monitor's query runs once here, so that whatever the engine sets up the first time it is needed exists
+     * before the exit handler is registered, and so outlives it. */
+    int why;
+    uint64_t seq;
+    int idx = mon_take(inst, &why, &seq);
+    if (idx >= 0) {
+        long long host, txid;
+        (void)mon_probe(inst, idx, &host, &txid);
+        mon_put(inst, idx);
+    }
+    monitor_guard_exit();
     inst_ref(inst);                                     /* the monitor's claim, dropped as its last act */
+    inst->mon_rand = (uint32_t)(fsql_monotonic_ms() * 2654435761u) ^ (uint32_t)inst->token * 2246822519u ^ 0x9e3779b9u;
+    if (!inst->mon_rand) inst->mon_rand = 0x9e3779b9u;
     fsql_mu_lock(&inst->mon_mu);                        /* the thread's first act is to take this lock */
-    if (fsql_thread_start(&inst->mon_thread, monitor_main, inst) == 0) inst->mon_state = MON_RUNNING;
+    if (fsql_thread_start_detached(monitor_main, inst) == 0) inst->mon_state = MON_RUNNING;
     else { fsql_mu_unlock(&inst->mon_mu); inst_unref(inst); return; }
     fsql_mu_unlock(&inst->mon_mu);
 }
@@ -797,13 +913,10 @@ static void monitor_start(fsql_instance *inst) {
 static void monitor_stop(fsql_instance *inst) {
     fsql_mu_lock(&inst->mon_mu);
     if (inst->mon_state != MON_RUNNING) { fsql_mu_unlock(&inst->mon_mu); return; }
-    inst->mon_state = MON_JOINING;
+    inst->mon_state = MON_STOPPING;
     inst->mon_stop = true;
     fsql_cv_broadcast(&inst->mon_cv);
-    fsql_thread_t t = inst->mon_thread;
-    fsql_mu_unlock(&inst->mon_mu);
-    fsql_thread_join(t);
-    fsql_mu_lock(&inst->mon_mu);
+    while (!inst->mon_stopped) fsql_cv_wait_ms(&inst->mon_cv, &inst->mon_mu, 50);   /* the thread is done */
     inst->mon_state = MON_NONE;
     fsql_mu_unlock(&inst->mon_mu);
     inst_unref(inst);                                   /* the monitor's claim (the caller holds its own) */

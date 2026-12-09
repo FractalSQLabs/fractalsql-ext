@@ -31,7 +31,7 @@
      "type": "str",
      "duck": "VARCHAR",
      "required": true,
-     "desc": "The configuration key to read: reasoning_plugin, http_url, http_model, http_embed_url, http_embed_model, http_think, http_think_provider, http_native_url, http_num_ctx, http_response_mode, http_allow_plaintext, http_token, enterprise_lib, enterprise_require_signature, ledger_retention, agent_use_index, agent_index_min_rows, agent_context_row_bytes, text_to_sql_allowed_statements or text_to_sql_use_review. http_token is refused: it is a secret.",
+     "desc": "The configuration key to read: reasoning_plugin, http_url, http_model, http_embed_url, http_embed_model, http_think, http_think_provider, http_native_url, http_num_ctx, http_response_mode, http_allow_plaintext, http_token, enterprise_lib, enterprise_require_signature, ledger_retention, agent_use_index, agent_index_min_rows, agent_context_row_bytes, text_to_sql_allowed_statements, text_to_sql_use_review or auto_execute. http_token is refused: it is a secret.",
      "default": null,
      "named": false,
      "needs": []
@@ -70,7 +70,7 @@
      "type": "str",
      "duck": "VARCHAR",
      "required": true,
-     "desc": "The configuration key to write: reasoning_plugin, http_url, http_model, http_embed_url, http_embed_model, http_think, http_think_provider, http_native_url, http_num_ctx, http_response_mode, http_allow_plaintext (on or off), http_token, enterprise_lib, enterprise_require_signature (on only: turning the signature requirement off is an operator setting), ledger_retention (fade or exact), agent_use_index (off, on or auto: the retrieval and nearest-row agents search through a fractal_index), agent_index_min_rows (auto: the smallest table searched through an index), agent_context_row_bytes (the longest text cell passed to the model), text_to_sql_allowed_statements (select or select_insert_update) or text_to_sql_use_review (on or off). A key this build does not know is refused.",
+     "desc": "The configuration key to write: reasoning_plugin, http_url, http_model, http_embed_url, http_embed_model, http_think, http_think_provider, http_native_url, http_num_ctx, http_response_mode, http_allow_plaintext (on or off), http_token, enterprise_lib, enterprise_require_signature (on only: turning the signature requirement off is an operator setting), ledger_retention (fade or exact), agent_use_index (off, on or auto: the retrieval and nearest-row agents search through a fractal_index), agent_index_min_rows (auto: the smallest table searched through an index), agent_context_row_bytes (the longest text cell passed to the model), text_to_sql_allowed_statements (select or select_insert_update), text_to_sql_use_review (on or off) or auto_execute (off, on or strict: what a request to run model-written SQL may do). A key this build does not know is refused.",
      "default": null,
      "named": false,
      "needs": []
@@ -607,6 +607,7 @@
      "required": false,
      "desc": "Seed, for repeatability.",
      "default": null,
+     "fill": null,
      "named": false,
      "needs": []
     },
@@ -927,6 +928,7 @@
      "required": false,
      "desc": "Optional: restrict the cohort to these row ids.",
      "default": null,
+     "fill": null,
      "named": false,
      "needs": []
     },
@@ -1087,6 +1089,7 @@
      "required": false,
      "desc": "Seed, for repeatability.",
      "default": null,
+     "fill": null,
      "named": false,
      "needs": []
     },
@@ -1802,6 +1805,7 @@
   },
   {
    "name": "fractal_cross_modal_search",
+   "min_args": 6,
    "category": "discovery",
    "kind": "table",
    "class": "cheap",
@@ -1877,6 +1881,7 @@
   },
   {
    "name": "fractal_cycle_detect",
+   "min_args": 2,
    "category": "analytics",
    "kind": "table",
    "class": "cheap",
@@ -1986,6 +1991,7 @@
   },
   {
    "name": "fractal_dimension_drift",
+   "min_args": 2,
    "category": "analytics",
    "kind": "scalar",
    "class": "cheap",
@@ -2208,6 +2214,7 @@
   },
   {
    "name": "fractal_hybrid_clinical_search",
+   "min_args": 5,
    "category": "discovery",
    "kind": "table",
    "class": "cheap",
@@ -2748,6 +2755,7 @@
      "required": false,
      "desc": "RNG seed.",
      "default": null,
+     "fill": 0,
      "named": false,
      "needs": []
     },
@@ -2823,6 +2831,7 @@
      "required": false,
      "desc": "Previous weights (enables turnover_penalty).",
      "default": null,
+     "fill": null,
      "named": false,
      "needs": []
     },
@@ -2851,6 +2860,7 @@
   },
   {
    "name": "fractal_periodogram",
+   "min_args": 2,
    "category": "analytics",
    "kind": "table",
    "class": "cheap",
@@ -2886,6 +2896,7 @@
   },
   {
    "name": "fractal_rag_agent",
+   "min_args": 4,
    "category": "agency",
    "kind": "table",
    "class": "expensive",
@@ -3011,6 +3022,7 @@
   },
   {
    "name": "fractal_search_agent",
+   "min_args": 5,
    "category": "agency",
    "kind": "table",
    "class": "expensive",
@@ -3086,6 +3098,7 @@
   },
   {
    "name": "fractal_sfs_converge_debug",
+   "min_args": 4,
    "category": "discovery",
    "kind": "scalar",
    "class": "expensive",
@@ -3251,6 +3264,7 @@
   },
   {
    "name": "fractal_search_telemetry",
+   "min_args": 4,
    "category": "discovery",
    "kind": "table",
    "class": "cheap",
@@ -3306,6 +3320,7 @@
   },
   {
    "name": "fractal_search_trajectory",
+   "min_args": 5,
    "category": "discovery",
    "kind": "table",
    "class": "cheap",
@@ -3426,6 +3441,7 @@
   },
   {
    "name": "fractal_sql_agent",
+   "min_args": 4,
    "category": "cognition",
    "kind": "table",
    "class": "expensive",
@@ -3471,7 +3487,7 @@
      "type": "bool",
      "duck": "BOOLEAN",
      "required": false,
-     "desc": "NEVER defaults to true: explicit opt-in to run the generated SQL under this connection's role.",
+     "desc": "NEVER defaults to true: explicit opt-in to run the generated SQL under this connection's role. The operator setting auto_execute can refuse execution ('off') or stop the generated statement from calling the model ('strict').",
      "default": false,
      "named": false,
      "needs": []
@@ -3526,6 +3542,7 @@
   },
   {
    "name": "fractal_tda_persistence_diagram",
+   "min_args": 4,
    "category": "analytics",
    "kind": "scalar",
    "class": "expensive",
@@ -4055,6 +4072,7 @@
   },
   {
    "name": "fractal_index_candidates",
+   "min_args": 4,
    "category": "discovery",
    "kind": "table",
    "class": "cheap",
@@ -4318,6 +4336,7 @@
   },
   {
    "name": "fractal_chunk_text",
+   "min_args": 3,
    "category": "analytics",
    "kind": "scalar",
    "class": "cheap",

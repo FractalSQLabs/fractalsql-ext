@@ -60,6 +60,7 @@ static const config_key kConfigKeys[] = {
     { "enterprise_require_signature", "FRACTALSQL_ENTERPRISE_REQUIRE_SIGNATURE", false },   /* on only: the library's signature is required (the default); opting out is an operator setting */
     { "text_to_sql_allowed_statements", "FRACTALSQL_TEXT_TO_SQL_ALLOWED_STATEMENTS", false },   /* select (default) | select_insert_update */
     { "text_to_sql_use_review",   "FRACTALSQL_TEXT_TO_SQL_USE_REVIEW",   false },   /* a second model reviews each generated statement */
+    { "auto_execute",        "FRACTALSQL_AUTO_EXECUTE",           false },   /* off, on (default) or strict: what a request to run model-written SQL may do */
     { "ledger_retention",    "FRACTALSQL_LEDGER_RETENTION",       false },   /* fade (default) | exact */
     { "ledger_max_bytes",    "FSQL_DUCKDB_LEDGER_MAX_BYTES",      false },   /* the in-memory audit ledger may not grow past this many bytes (default 268435456; 0 = unlimited); appends past it are refused */
     { "agent_partial_reasoning_fail", "FRACTALSQL_AGENT_PARTIAL_REASONING_FAIL", false },   /* off (default): an agent raises when its reasoning step fails; on: it returns its computed half plus reasoning_step_failed */
@@ -123,7 +124,7 @@ static void config_get_fn(duckdb_function_info info, duckdb_data_chunk in, duckd
 static const char *key_type(const char *k) {
     static const char *const ints[]  = { "http_num_ctx", "agent_index_min_rows", "agent_context_row_bytes", "ledger_max_bytes" };
     static const char *const bools[] = { "http_allow_plaintext", "enterprise_require_signature", "text_to_sql_use_review", "agent_partial_reasoning_fail" };
-    static const char *const enums[] = { "text_to_sql_allowed_statements", "ledger_retention", "agent_use_index" };
+    static const char *const enums[] = { "text_to_sql_allowed_statements", "ledger_retention", "agent_use_index", "auto_execute" };
     static const char *const paths[] = { "reasoning_plugin", "enterprise_lib" };
     for (size_t i = 0; i < sizeof ints / sizeof *ints; i++) if (!strcmp(k, ints[i])) return "int";
     for (size_t i = 0; i < sizeof bools / sizeof *bools; i++) if (!strcmp(k, bools[i])) return "bool";
@@ -202,6 +203,12 @@ static void config_set_fn(duckdb_function_info info, duckdb_data_chunk in, duckd
                 free(value);
                 return;
             }
+        } else if (strcmp(e->key, "auto_execute") == 0) {
+            if (*value && strcmp(value, "off") != 0 && strcmp(value, "on") != 0 && strcmp(value, "strict") != 0) {
+                fsql_fn_error(info, "fractalsql: 'auto_execute' must be one of: off, on, strict");
+                free(value);
+                return;
+            }
         } else if (strcmp(e->key, "enterprise_require_signature") == 0) {
             /* SQL can only make the requirement stricter (on, or empty = the default, which is on). Turning it off lets an unsigned
              * library load, which is the operator's decision: set FRACTALSQL_ENTERPRISE_REQUIRE_SIGNATURE=0 in the environment. */
@@ -258,8 +265,8 @@ static void release_fn(duckdb_function_info info, duckdb_data_chunk in, duckdb_v
 static const fsql_scalar_def kConfigDefs[] = {
     { "fractal_config_get", 1, { FSQL_T_VARCHAR },                  FSQL_T_VARCHAR, config_get_fn, NULL, 0 },
     { "fractal_config_keys", 0, { 0 },                              FSQL_T_VARCHAR, config_keys_fn, NULL, 0 },
-    { "fractal_config_set", 2, { FSQL_T_VARCHAR, FSQL_T_VARCHAR },  FSQL_T_BOOLEAN, config_set_fn, NULL, 0 },
-    { "fractal_release", 0, { 0 },                              FSQL_T_BOOLEAN, release_fn,    NULL, FSQL_FN_VOLATILE },
+    { "fractal_config_set", 2, { FSQL_T_VARCHAR, FSQL_T_VARCHAR },  FSQL_T_BOOLEAN, config_set_fn, NULL, FSQL_FN_STATE },
+    { "fractal_release", 0, { 0 },                              FSQL_T_BOOLEAN, release_fn,    NULL, FSQL_FN_VOLATILE | FSQL_FN_STATE },
 };
 
 bool fsql_config_register(duckdb_connection con, const char **err) {
