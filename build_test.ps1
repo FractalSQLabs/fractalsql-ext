@@ -1560,7 +1560,7 @@ function gate_01 {
 
 function gate_02 {
   $r = sqlq "SELECT fractal_version();"; $rc = $script:SQLQ_RC
-  expect_ok $rc $r "fractal_version() reports 2.0.3" "2.0.3"
+  expect_ok $rc $r "fractal_version() reports 2.0.4" "2.0.4"
   $r = sqlq "SELECT fractal_edition();"; $rc = $script:SQLQ_RC
   expect_ok $rc $r "fractal_edition() reports Community" "Community"
   # smoke search: identical points converge onto the query point itself

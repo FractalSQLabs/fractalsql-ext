@@ -14,7 +14,7 @@
  *
  * Registered here (smoke + search surface):
  *   fractal_edition() -> VARCHAR        "Community"
- *   fractal_version() -> VARCHAR        "2.0.3"
+ *   fractal_version() -> VARCHAR        "2.0.4"
  *   fractal_sfs_converge(query [, iterations [, population_size [, diffusion]]])
  *                                          -> DOUBLE[]  (the best point)
  *   fractal_sfs_converge(vec, query)        -> DOUBLE    (cosine distance to it)

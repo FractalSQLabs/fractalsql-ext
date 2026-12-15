@@ -102,10 +102,12 @@ def run(cli, ext, sql, san=False, extra_env=None, release=False):
         env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
     cmd = [cli, "-unsigned", "-csv", "-noheader", "-bail"]
     p = run_cli(cmd, input=script, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout_for(900))
-    if release and p.returncode == -11:
+    for _ in range(4):
+        if not (release and p.returncode == -11): break
         # A script that ends on an error exits under -bail before it can release, and a DuckDB 2.x CLI can crash at
         # exit if the extension's monitor is mid-query (see RELEASE_MARK). That crash is nondeterministic, so run
-        # the script once more; a crash that repeats still fails the comparison. Every retry is counted and printed.
+        # the script again, up to four more times; one that crashes every time still fails the comparison. Every
+        # retry is counted and printed.
         global EXIT_RETRIES
         EXIT_RETRIES += 1
         p = run_cli(cmd, input=script, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout_for(900))

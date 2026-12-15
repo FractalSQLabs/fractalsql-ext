@@ -126,10 +126,8 @@ jobs:
           if-no-files-found: error
 
   # --------------------------------------------------------------------
-  # macOS: native GitHub runners for Intel (macos-15-intel) and Apple
-  # Silicon (macos-15). DuckDB ships native headers for both arches;
-  # no cross-compile. No smoke test here -- the link-step assertions
-  # validate the ABI and matching-arch duckdb CLIs on GH runners add
+  # macOS: both arches build on macos-15 (Apple Silicon); the Intel one is a cross build of the pure-C extension.
+  # No smoke test here -- the link-step assertions validate the ABI and matching-arch duckdb CLIs on GH runners add
   # flake without coverage.
   # --------------------------------------------------------------------
   macos:
@@ -143,13 +141,13 @@ jobs:
         platform_tag: [osx_amd64, osx_arm64]
         include:
           - platform_tag: osx_amd64
-            runner: macos-15-intel
+            runner: macos-15
             duckdb_platform: osx_amd64
           - platform_tag: osx_arm64
             runner: macos-15
             duckdb_platform: osx_arm64
     runs-on: ${{ matrix.runner }}
-    # 11.0 is the oldest target supporting both Intel and Apple Silicon; the same pin works on macos-15-intel and macos-15.
+    # 11.0 is the oldest target supporting both Intel and Apple Silicon.
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -164,7 +162,11 @@ jobs:
           # The pure-C extension: a native make, no DuckDB source, no extra dependencies. It writes both bands to
           # dist/<platform>/; this cell takes the one for its DuckDB version (1.4.x has its own band; 1.5.6 and
           # 2.0.0 share the stable-API band).
-          make
+          if [ "${{ matrix.platform_tag }}" = osx_amd64 ]; then
+              make ARCH=x86_64 CC="clang -arch x86_64"
+          else
+              make
+          fi
           OUT_DIR="dist/${{ matrix.platform_tag }}"
           OUT_NAME="fractalsql.${DUCKDB_VERSION}.${{ matrix.platform_tag }}.duckdb_extension"
           case "${DUCKDB_VERSION}" in
@@ -181,7 +183,7 @@ jobs:
           DUCKDB_VERSION: ${{ matrix.duckdb_version }}
         run: |
           set -euo pipefail
-          VERSION="2.0.3"
+          VERSION="2.0.4"
           DIST_DIR="dist/packages"
           mkdir -p "${DIST_DIR}"
           EXT_NAME="fractalsql.${DUCKDB_VERSION}.${{ matrix.platform_tag }}.duckdb_extension"
@@ -255,7 +257,7 @@ jobs:
           DUCKDB_VERSION: ${{ matrix.duckdb_version }}
         run: |
           $ErrorActionPreference = "Stop"
-          $VERSION = "2.0.3"
+          $VERSION = "2.0.4"
           $DIST_DIR = "dist/packages"
           New-Item -ItemType Directory -Force -Path $DIST_DIR | Out-Null
           $EXT_NAME = "fractalsql.$env:DUCKDB_VERSION.windows_amd64.duckdb_extension"
@@ -426,7 +428,7 @@ jobs:
         platform_tag: [osx_amd64, osx_arm64]
         include:
           - platform_tag: osx_amd64
-            runner: macos-15-intel
+            runner: macos-15
           - platform_tag: osx_arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
@@ -439,8 +441,16 @@ jobs:
           DV: ${{ matrix.duckdb_version }}
         run: |
           set -euo pipefail
-          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
-          SSL="$(brew --prefix openssl@3)"
+          if [ "${{ matrix.platform_tag }}" = osx_amd64 ]; then
+              # Cross build for Intel; the result runs under Rosetta.
+              bash scripts/ci/build_openssl_x86_64.sh
+              SSL=/usr/local/opt/openssl@3
+              ARCHFLAGS_X="-arch x86_64"
+          else
+              brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+              SSL="$(brew --prefix openssl@3)"
+              ARCHFLAGS_X=""
+          fi
           mkdir -p libduckdb
           bash scripts/fetch_duckdb.sh libs "${DV}" osx universal libduckdb
           test -f libduckdb/libduckdb.dylib
@@ -448,7 +458,7 @@ jobs:
           # OpenSSL is linked DYNAMICALLY against Homebrew's openssl@3 (its keg-only prefix goes in through CPPEXTRA and
           # LDEXTRA): Homebrew patches it, and nothing of OpenSSL is shipped in the archive. The user needs openssl@3
           # installed. libduckdb.dylib rides beside the binary.
-          make -C mcp CXXFLAGS="-O2 -mmacosx-version-min=13.3" CPPEXTRA="-I${SSL}/include" LDEXTRA="-L${SSL}/lib" \
+          make -C mcp CXXFLAGS="-O2 -mmacosx-version-min=13.3 ${ARCHFLAGS_X}" CPPEXTRA="-I${SSL}/include" LDEXTRA="-L${SSL}/lib" \
               DUCKDB_DIR="$PWD/libduckdb" RPATH='@loader_path' BUILD="$PWD/obj" OUT="$PWD/fractalsql-ext-mcp"
           # It must link OpenSSL as a shared library (not fold the static .a in), and must need nothing else outside the
           # system besides libduckdb.

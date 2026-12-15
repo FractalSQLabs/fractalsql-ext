@@ -1185,7 +1185,7 @@ gate_01() {
 gate_02() {
   local r rc
   r=$(sqlq "SELECT fractal_version();"); rc=$?
-  expect_ok "$rc" "$r" "fractal_version() reports 2.0.3" "2.0.3"
+  expect_ok "$rc" "$r" "fractal_version() reports 2.0.4" "2.0.4"
   r=$(sqlq "SELECT fractal_edition();"); rc=$?
   expect_ok "$rc" "$r" "fractal_edition() reports Community" "Community"
   # smoke search: identical points converge onto the query point itself
@@ -3493,8 +3493,9 @@ mcp_libduckdb() {
 MCP_SSL_CPP=""; MCP_SSL_LD=""
 mcp_ssl_flags() {
   [ "$(uname -s)" = Darwin ] || return 0
-  local p=""
-  command -v brew >/dev/null 2>&1 && p="$(brew --prefix openssl@3 2>/dev/null || true)"
+  # OPENSSL_PREFIX names the tree to use: an x86_64 run under Rosetta cannot link Homebrew's arm64 one.
+  local p="${OPENSSL_PREFIX:-}"
+  [ -z "$p" ] && command -v brew >/dev/null 2>&1 && p="$(brew --prefix openssl@3 2>/dev/null || true)"
   [ -n "$p" ] && [ -d "$p/include/openssl" ] || for p in /opt/homebrew/opt/openssl@3 /usr/local/opt/openssl@3; do [ -d "$p/include/openssl" ] && break; p=""; done
   [ -n "$p" ] && { MCP_SSL_CPP="-I$p/include"; MCP_SSL_LD="-L$p/lib"; }
   return 0

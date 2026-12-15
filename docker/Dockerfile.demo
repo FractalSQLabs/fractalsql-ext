@@ -21,8 +21,14 @@ ARG EXT_FILE=fractalsql.v1.5.6.linux_amd64.duckdb_extension
 FROM rockylinux:9@sha256:d7be1c094cc5845ee815d4632fe377514ee6ebcf8efaed6892889657e5ddaaa6 AS mcp-builder
 ARG DUCKDB_VERSION
 RUN printf 'timeout=180\nretries=15\nfastestmirror=True\n' >> /etc/dnf/dnf.conf && \
-    dnf install -y --setopt=install_weak_deps=False --allowerasing \
-        gcc-c++ make openssl-devel curl unzip ca-certificates && \
+    for attempt in 1 2 3 4 5; do \
+        dnf install -y --setopt=install_weak_deps=False --allowerasing --nobest \
+            gcc-c++ make openssl-devel curl unzip ca-certificates && break ; \
+        echo "dnf install failed (attempt ${attempt}): refreshing the metadata and retrying" ; \
+        dnf clean all ; sleep 20 ; \
+    done ; \
+    rpm -q openssl-devel >/dev/null \
+    || { echo "ERROR: openssl-devel could not be installed from the mirror" >&2 ; exit 1 ; } ; \
     dnf clean all
 RUN mkdir -p /libduckdb && \
     curl -fsSL --proto '=https' \
@@ -38,8 +44,14 @@ ARG DUCKDB_VERSION
 ARG EXT_FILE
 
 RUN printf 'timeout=180\nretries=15\nfastestmirror=True\n' >> /etc/dnf/dnf.conf && \
-    dnf install -y --setopt=install_weak_deps=False --allowerasing \
-        curl unzip ca-certificates && \
+    for attempt in 1 2 3 4 5; do \
+        dnf install -y --setopt=install_weak_deps=False --allowerasing --nobest \
+            curl unzip ca-certificates && break ; \
+        echo "dnf install failed (attempt ${attempt}): refreshing the metadata and retrying" ; \
+        dnf clean all ; sleep 20 ; \
+    done ; \
+    rpm -q curl >/dev/null \
+    || { echo "ERROR: curl could not be installed from the mirror" >&2 ; exit 1 ; } ; \
     dnf clean all
 
 # duckdb CLI, pinned to the same release the extension cell targets.

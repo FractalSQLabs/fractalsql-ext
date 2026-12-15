@@ -95,7 +95,7 @@ jobs:
 
           # Assert expected outputs.
           grep -q "Community" /tmp/smoke.out || { echo "FAIL: edition != Community"; exit 1; }
-          grep -q "2.0.3"     /tmp/smoke.out || { echo "FAIL: version != 2.0.3"; exit 1; }
+          grep -q "2.0.4"     /tmp/smoke.out || { echo "FAIL: version != 2.0.4"; exit 1; }
           # dist_to_self should be a small positive number; the SFS
           # refines the query and dist_to_self is cosine_distance to
           # the refined point. Expect strictly < 1.0 (otherwise either
@@ -121,7 +121,7 @@ jobs:
             SELECT fractal_sfs_converge([1.0, 0.0, 0.0, 0.0]::DOUBLE[], [1.0, 0.0, 0.0, 0.0]::DOUBLE[]) AS dist_to_self;
           " | tee /tmp/smoke200.out
           grep -q "Community" /tmp/smoke200.out || { echo "FAIL: edition != Community on 2.0.0"; exit 1; }
-          grep -q "2.0.3"     /tmp/smoke200.out || { echo "FAIL: version != 2.0.3 on 2.0.0"; exit 1; }
+          grep -q "2.0.4"     /tmp/smoke200.out || { echo "FAIL: version != 2.0.4 on 2.0.0"; exit 1; }
           grep -qE '^(\||│) +[0-9]' /tmp/smoke200.out || { echo "FAIL: no numeric result row on 2.0.0"; exit 1; }
           echo "ok: the extension loads and answers on DuckDB 2.0.0"
 
@@ -241,7 +241,7 @@ jobs:
           " | tee /tmp/smoke.out
 
           grep -q "Community" /tmp/smoke.out || { echo "FAIL: edition != Community"; exit 1; }
-          grep -q "2.0.3"     /tmp/smoke.out || { echo "FAIL: version != 2.0.3"; exit 1; }
+          grep -q "2.0.4"     /tmp/smoke.out || { echo "FAIL: version != 2.0.4"; exit 1; }
           grep -qE '^(\||│) +[0-9]' /tmp/smoke.out \
             || { echo "FAIL: no numeric result row from fractal_sfs_converge"; exit 1; }
           echo "ok: Rocky 9 + extension + smoke SQL"
@@ -298,7 +298,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
+          - runner: macos-15
             platform_tag: osx_amd64
           - runner: macos-15
             platform_tag: osx_arm64
@@ -309,14 +309,22 @@ jobs:
       - name: Build and package fractalsql-ext-mcp
         run: |
           set -euo pipefail
-          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
-          SSL="$(brew --prefix openssl@3)"
+          if [ "${{ matrix.platform_tag }}" = osx_amd64 ]; then
+              # Cross build for Intel; the result runs under Rosetta.
+              bash scripts/ci/build_openssl_x86_64.sh
+              SSL=/usr/local/opt/openssl@3
+              ARCHFLAGS_X="-arch x86_64"
+          else
+              brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+              SSL="$(brew --prefix openssl@3)"
+              ARCHFLAGS_X=""
+          fi
           mkdir -p libduckdb
           curl -fsSL --proto '=https' -o libduckdb.zip \
               "https://github.com/duckdb/duckdb/releases/download/${DV}/libduckdb-osx-universal.zip"
           unzip -q libduckdb.zip -d libduckdb
           test -f libduckdb/libduckdb.dylib
-          make -C mcp CXXFLAGS="-O2 -mmacosx-version-min=13.3" CPPEXTRA="-I${SSL}/include" LDEXTRA="-L${SSL}/lib" \
+          make -C mcp CXXFLAGS="-O2 -mmacosx-version-min=13.3 ${ARCHFLAGS_X}" CPPEXTRA="-I${SSL}/include" LDEXTRA="-L${SSL}/lib" \
               DUCKDB_DIR="$PWD/libduckdb" RPATH='@loader_path' BUILD="$PWD/obj" OUT="$PWD/fractalsql-ext-mcp"
           NAME="fractalsql-ext-mcp-${DV}-${{ matrix.platform_tag }}"
           STAGE="stage/${NAME}"
@@ -467,17 +475,17 @@ jobs:
             || { echo "FAIL: --no-mcp must skip the MCP server"; exit 1; }
 
           # A stamped script (release.yml replaces @@FSQL_VERSION@@ with the tag's version) installs its own release.
-          sed "s/@@FSQL_VERSION@@/2.0.3/" scripts/easy_install.sh > /tmp/easy_install_stamped.sh
+          sed "s/@@FSQL_VERSION@@/2.0.4/" scripts/easy_install.sh > /tmp/easy_install_stamped.sh
           bash /tmp/easy_install_stamped.sh --dry-run --yes --duckdb-version v1.5.6 --platform linux_amd64 2>&1 | tee /tmp/dry_stamped.out
-          grep -q "releases/download/v2.0.3/fractalsql-ext-v1.5.6-linux_amd64.tar.gz" /tmp/dry_stamped.out \
+          grep -q "releases/download/v2.0.4/fractalsql-ext-v1.5.6-linux_amd64.tar.gz" /tmp/dry_stamped.out \
             || { echo "FAIL: a stamped script must default to its own release tag and fetch the bundle"; exit 1; }
           grep -q "releases/latest/download" /tmp/dry1.out \
             || { echo "FAIL: an unstamped script must default to the latest release"; exit 1; }
 
           # The --with-reasoning path (fetches nothing in dry-run) through
           # a pinned release tag.
-          scripts/easy_install.sh --dry-run --with-reasoning --release v2.0.3 2>&1 | tee /tmp/dry2.out
-          grep -q "would download: https://github.com/FractalSQLabs/fractalsql-ext/releases/download/v2.0.3/fractalsql-ext-v1.5.6-linux_amd64.tar.gz" /tmp/dry2.out \
+          scripts/easy_install.sh --dry-run --with-reasoning --release v2.0.4 2>&1 | tee /tmp/dry2.out
+          grep -q "would download: https://github.com/FractalSQLabs/fractalsql-ext/releases/download/v2.0.4/fractalsql-ext-v1.5.6-linux_amd64.tar.gz" /tmp/dry2.out \
             || { echo "FAIL: the bundle release-asset URL not surfaced in dry-run output"; exit 1; }
           grep -q "would install fractalsql-reasoning-http.so and fractalsql-reasoning-http.so.sig" /tmp/dry2.out \
             || { echo "FAIL: the reasoning plugin and its .sig must be installed from the bundle"; exit 1; }

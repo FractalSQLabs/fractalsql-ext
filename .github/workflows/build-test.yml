@@ -65,12 +65,13 @@ jobs:
             runner: ubuntu-24.04
           - os: windows-2022
             runner: windows-2022
-          # macOS: a native `make` (the extension is pure C, seconds) and the same gate suite, on Apple Silicon and on
-          # Intel (macos-15-intel, GitHub's last Intel image, available until August 2027).
+          # macOS: a native `make` (the extension is pure C, seconds) and the same gate suite, on Apple Silicon and,
+          # for Intel, on the same runner under Rosetta.
           - os: macos-15
             runner: macos-15
-          - os: macos-15-intel
-            runner: macos-15-intel
+          - os: macos-15-x86_64
+            runner: macos-15
+            arch: x86_64
     runs-on: ${{ matrix.runner }}
     # The harness never builds: gate 01 locates the artifact produced by
     # build.sh (docker) or scripts\windows\build.bat under dist/
@@ -121,6 +122,21 @@ jobs:
           sudo mv /tmp/duckdb /usr/local/bin/duckdb
           duckdb --version
 
+      # Intel on Apple Silicon. Everything the gates load is x86_64 only: DuckDB's universal downloads are thinned (a
+      # universal binary started by an arm64 tool would run as arm64), and python3 is an x64 build.
+      - name: x64 Python (Intel)
+        if: matrix.arch == 'x86_64'
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: '3.13'
+          architecture: x64
+
+      - name: x86_64 OpenSSL (Intel)
+        if: matrix.arch == 'x86_64'
+        run: |
+          bash scripts/ci/build_openssl_x86_64.sh
+          echo "OPENSSL_PREFIX=/usr/local/opt/openssl@3" >> "$GITHUB_ENV"
+
       # Gates 46-56 test the extension against every DuckDB line it supports (1.4.x, 1.5.x, 2.0.x). They look for a CLI
       # (and, on Linux, libduckdb.so for the lifecycle gate) under ~/duckdb-cli/<version>/.
       - name: Stage the DuckDB CLI and library for every supported line (POSIX)
@@ -131,6 +147,10 @@ jobs:
           for v in v1.4.5 v1.5.6 v2.0.0; do
             bash scripts/fetch_duckdb.sh cli "$v" "$os" "$arch" "$HOME/duckdb-cli/$v"
             [ "$RUNNER_OS" = Linux ] && bash scripts/fetch_duckdb.sh libs "$v" "$os" "$arch" "$HOME/duckdb-cli/$v"
+            if [ "${{ matrix.arch }}" = x86_64 ]; then
+              lipo "$HOME/duckdb-cli/$v/duckdb" -thin x86_64 -output "$HOME/duckdb-cli/$v/duckdb"
+              bash scripts/ci/quiet_rosetta_cli.sh "$HOME/duckdb-cli/$v/duckdb"
+            fi
             "$HOME/duckdb-cli/$v/duckdb" --version
           done
 
@@ -246,7 +266,14 @@ jobs:
         run: |
           # GNU `timeout` (coreutils) is not on a macOS runner's PATH; the harness uses it.
           brew list coreutils >/dev/null 2>&1 || brew install coreutils
-          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+              # Only timeout: coreutils' own nice and env are arm64 and would start the tools after them as arm64.
+              mkdir -p "${RUNNER_TEMP}/tools"
+              ln -s "$(brew --prefix coreutils)/libexec/gnubin/timeout" "${RUNNER_TEMP}/tools/timeout"
+              echo "${RUNNER_TEMP}/tools" >> "$GITHUB_PATH"
+          else
+              echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          fi
           # openssl@3: the MCP server gates (35-43) build fractalsql-ext-mcp, which needs
           # the OpenSSL development headers. Homebrew's openssl@3 is keg-only and the
           # harness resolves it by prefix, so without it those gates skip -- a green run
@@ -274,6 +301,9 @@ jobs:
             "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/libduckdb-osx-universal.zip" \
             -o "$dir/libduckdb.zip"
           unzip -q "$dir/libduckdb.zip" -d "$dir"
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+              lipo "$dir/libduckdb.dylib" -thin x86_64 -output "$dir/libduckdb.dylib"
+          fi
           echo "FSQL_LIBDUCKDB_DIR=$dir" >> "$GITHUB_ENV"
 
       - name: Install duckdb CLI (macOS)
@@ -285,6 +315,10 @@ jobs:
             -o /tmp/duckdb_cli.zip
           unzip -p /tmp/duckdb_cli.zip duckdb > /tmp/duckdb
           chmod +x /tmp/duckdb
+          if [ "${{ matrix.arch }}" = x86_64 ]; then
+              lipo /tmp/duckdb -thin x86_64 -output /tmp/duckdb
+              bash scripts/ci/quiet_rosetta_cli.sh /tmp/duckdb
+          fi
           sudo mv /tmp/duckdb /usr/local/bin/duckdb
           duckdb --version
 
@@ -294,7 +328,8 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           set -euo pipefail
-          make 2>&1 | tee build-console.log
+          run=(); [ "${{ matrix.arch }}" = x86_64 ] && run=(arch -x86_64)
+          ${run[@]+"${run[@]}"} /usr/bin/make 2>&1 | tee build-console.log
           ls -l dist/osx_*/
 
       - name: Run gate suite (macOS)
@@ -302,10 +337,11 @@ jobs:
         shell: bash
         run: |
           chmod +x build_test.sh
+          run=(); [ "${{ matrix.arch }}" = x86_64 ] && run=(arch -x86_64 /bin/bash)
           case "${GATE_SET}" in
-            quick) ./build_test.sh --quick ;;
-            fuzz)  ./build_test.sh --fuzz ;;
-            *)     ./build_test.sh ;;
+            quick) ${run[@]+"${run[@]}"} ./build_test.sh --quick ;;
+            fuzz)  ${run[@]+"${run[@]}"} ./build_test.sh --fuzz ;;
+            *)     ${run[@]+"${run[@]}"} ./build_test.sh ;;
           esac
 
       - name: Upload gate build log (failure diagnostics)

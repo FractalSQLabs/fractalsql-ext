@@ -64,7 +64,7 @@
 /* ------------------------------------------------------------------ */
 
 /* Extension version. Single source of truth for fractal_version(). */
-#define FSQL_DUCKDB_VERSION_STR   "2.0.3"
+#define FSQL_DUCKDB_VERSION_STR   "2.0.4"
 #define FSQL_DUCKDB_EDITION_STR   "Community"
 
 /* SFS tuning defaults for fractal_sfs_converge. */

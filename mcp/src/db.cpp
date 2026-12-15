@@ -37,7 +37,9 @@ namespace fsqlmcp
             if( duckdb_connect( db, &rel ) == DuckDBSuccess )
             {
                 duckdb_result r;
-                if( duckdb_query( rel, "SELECT fractal_release()", &r ) == DuckDBSuccess ) duckdb_destroy_result( &r );
+                memset( &r, 0, sizeof r );        // a query that fails may leave the result unwritten
+                duckdb_query( rel, "SELECT fractal_release()", &r );
+                duckdb_destroy_result( &r );      // the release can fail (the extension may not be loaded): the result is ours either way
                 duckdb_disconnect( &rel );
             }
             duckdb_close( &db );
